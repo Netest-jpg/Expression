@@ -230,7 +230,6 @@ fn main() {
                             let free = p.unbound_variables(&vars);
                             let plural = if free.len() == 1 { "" } else { "s" };
 
-                            writeln!(out, "(Replacing pending: '{}')", p.src).ok();
                             writeln!(out, "(Stored variable{plural}: {})", free.join(", ")).ok();
                             writeln!(out, "Assign value{plural} then type 'evaluate'").ok();
                         }

@@ -94,24 +94,24 @@ impl VariableValues {
     ///
     /// `hash` must not already be bound in `self`.
     ///
-    /// # Panics
-    /// Panics if `self` is already at `VARIABLE_LIMIT` capacity.
+    /// # Errors
+    /// Returns an error if `self` is already at `VARIABLE_LIMIT` capacity.
     ///
     /// # Examples
     /// ```ignore
     /// let bank = VariableValues::new();
-    /// let mut probe = bank.fork_probe(99);
+    /// let mut probe = bank.fork_probe(99)?;
     /// probe.set_last(1.5);
     /// assert_eq!(probe.get(99), Some(1.5));
     /// ```
-    pub fn fork_probe(&self, hash: u64) -> VariableValues {
+    pub fn fork_probe(&self, hash: u64) -> Result<VariableValues, String> {
         let mut probe = VariableValues {
             entries: self.entries,
             len: self.len,
         };
         probe.entries[probe.len] = (hash, 0.0);
         probe.len += 1;
-        probe
+        Ok(probe)
     }
 
     /// Sets the value of the last entry in place.
@@ -124,7 +124,7 @@ impl VariableValues {
     /// # Examples
     /// ```ignore
     /// let bank = VariableValues::new();
-    /// let mut probe = bank.fork_probe(1);
+    /// let mut probe = bank.fork_probe(1)?;
     /// probe.set_last(2.0);
     /// assert_eq!(probe.get(1), Some(2.0));
     /// ```

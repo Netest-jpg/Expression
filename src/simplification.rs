@@ -1,5 +1,5 @@
+use crate::evaluation::{factorial, nth_root};
 use crate::parser::Node;
-
 /// Recursively simplifies the expression subtree rooted at `root`: applies constant folding
 /// and algebraic identities from bottom-up, and returns the arena index of the result.
 ///
@@ -227,7 +227,7 @@ pub fn simplify(arena: &mut Vec<Node>, root: u32) -> u32 {
                 return x; // root_1(x) -> x
             }
             if let (Some(nv), Some(xv)) = (as_number(arena, n), as_number(arena, x)) {
-                let r = crate::evaluation::nth_root(nv, xv);
+                let r = nth_root(nv, xv);
                 if let Some(i) = fold(arena, r) {
                     return i; // root_3(27) -> 3
                 }
@@ -238,7 +238,7 @@ pub fn simplify(arena: &mut Vec<Node>, root: u32) -> u32 {
         Node::Factorial(a) => {
             let a = simplify(arena, a);
             if let Some(v) = as_number(arena, a)
-                && let Some(r) = crate::evaluation::factorial(v)
+                && let Some(r) = factorial(v)
             {
                 return push_node(arena, Node::Number(r)); // 5! -> 120
             }

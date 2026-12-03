@@ -5,10 +5,6 @@ use crate::variables::{VARIABLE_LIMIT, VariableValues, collect_variables};
 #[derive(Debug)]
 pub enum EvaluationError {
     UnboundVariable,
-    IsEquation,
-    FactorialDomain,
-    DivisionByZero,
-    Overflow,
     Domain(&'static str),
 }
 
@@ -17,18 +13,6 @@ impl std::fmt::Display for EvaluationError {
         match self {
             EvaluationError::UnboundVariable => {
                 write!(f, "Unbound variable")
-            }
-            EvaluationError::IsEquation => {
-                write!(f, "Cannot evaluate an equation here")
-            }
-            EvaluationError::FactorialDomain => {
-                write!(f, "Factorial is only defined for integers from 0-170")
-            }
-            EvaluationError::DivisionByZero => {
-                write!(f, "Division by zero")
-            }
-            EvaluationError::Overflow => {
-                write!(f, "Result is out of range")
             }
             EvaluationError::Domain(msg) => {
                 write!(f, "{msg}")
@@ -47,20 +31,29 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
 
         Node::Variable(_, _, hash) => vars.get(*hash).ok_or(EvaluationError::UnboundVariable),
 
-        Node::Equation(_, _) => Err(EvaluationError::IsEquation),
+        Node::Equation(_, _) => Err(EvaluationError::Domain("Cannot evaluate an equation here")),
 
         Node::Neg(a) => Ok(-evaluate(arena, *a, vars)?),
 
-        Node::Add(a, b) => overflow(evaluate(arena, *a, vars)? + evaluate(arena, *b, vars)?),
-        Node::Sub(a, b) => overflow(evaluate(arena, *a, vars)? - evaluate(arena, *b, vars)?),
-        Node::Mul(a, b) => overflow(evaluate(arena, *a, vars)? * evaluate(arena, *b, vars)?),
+        Node::Add(a, b) => domain(
+            evaluate(arena, *a, vars)? + evaluate(arena, *b, vars)?,
+            "Sum is too large to represent",
+        ),
+        Node::Sub(a, b) => domain(
+            evaluate(arena, *a, vars)? - evaluate(arena, *b, vars)?,
+            "Difference is too large to represent",
+        ),
+        Node::Mul(a, b) => domain(
+            evaluate(arena, *a, vars)? * evaluate(arena, *b, vars)?,
+            "Product is too large to represent",
+        ),
         Node::Div(a, b) => {
             let x = evaluate(arena, *a, vars)?;
             let y = evaluate(arena, *b, vars)?;
             if y == 0.0 {
-                return Err(EvaluationError::DivisionByZero);
+                return Err(EvaluationError::Domain("Cannot divide by 0"));
             }
-            overflow(x / y)
+            domain(x / y, "Quotient is too large to represent")
         }
         Node::Pow(a, b) => {
             let x = evaluate(arena, *a, vars)?;
@@ -71,9 +64,11 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
                     "Negative base with a non-integer exponent",
                 ))
             } else if r.is_infinite() && x == 0.0 {
-                Err(EvaluationError::DivisionByZero)
+                Err(EvaluationError::Domain(
+                    "0 cannot be raised to a negative power",
+                ))
             } else {
-                overflow(r)
+                domain(r, "Power is too large to represent")
             }
         }
 
@@ -83,6 +78,7 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
         Node::Sin(a) => eval_angle(arena, *a, vars, f64::sin, sin_deg),
         Node::Cos(a) => eval_angle(arena, *a, vars, f64::cos, cos_deg),
         Node::Tan(a) => eval_angle(arena, *a, vars, f64::tan, tan_deg),
+
         Node::Sec(a) => eval_angle(arena, *a, vars, |v| 1.0 / v.cos(), |v| 1.0 / cos_deg(v)),
         Node::Csc(a) => eval_angle(arena, *a, vars, |v| 1.0 / v.sin(), |v| 1.0 / sin_deg(v)),
         Node::Cot(a) => eval_angle(
@@ -93,53 +89,59 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
             |v| cos_deg(v) / sin_deg(v),
         ),
 
-        Node::Asin(a) => domain(evaluate(arena, *a, vars)?.asin(), "asin needs |x| <= 1"),
-        Node::Acos(a) => domain(evaluate(arena, *a, vars)?.acos(), "acos needs |x| <= 1"),
+        Node::Asin(a) => domain(evaluate(arena, *a, vars)?.asin(), "asin(x) needs |x| <= 1"),
+        Node::Acos(a) => domain(evaluate(arena, *a, vars)?.acos(), "acos(x) needs |x| <= 1"),
         Node::Atan(a) => Ok(evaluate(arena, *a, vars)?.atan()),
 
         Node::Asec(a) => domain(
             (1.0 / evaluate(arena, *a, vars)?).acos(),
-            "asec needs |x| >= 1",
+            "asec(x) needs |x| >= 1",
         ),
         Node::Acsc(a) => domain(
             (1.0 / evaluate(arena, *a, vars)?).asin(),
-            "acsc needs |x| >= 1",
+            "acsc(x) needs |x| >= 1",
         ),
         Node::Acot(a) => Ok((1.0 / evaluate(arena, *a, vars)?).atan()),
 
-        Node::Sinh(a) => overflow(evaluate(arena, *a, vars)?.sinh()),
-        Node::Cosh(a) => overflow(evaluate(arena, *a, vars)?.cosh()),
+        Node::Sinh(a) => domain(
+            evaluate(arena, *a, vars)?.sinh(),
+            "sinh(x) is too large: |x| must be below about 710",
+        ),
+        Node::Cosh(a) => domain(
+            evaluate(arena, *a, vars)?.cosh(),
+            "cosh(x) is too large: |x| must be below about 710",
+        ),
         Node::Tanh(a) => Ok(evaluate(arena, *a, vars)?.tanh()),
 
         Node::Sech(a) => Ok(1.0 / evaluate(arena, *a, vars)?.cosh()),
         Node::Csch(a) => domain(
             1.0 / evaluate(arena, *a, vars)?.sinh(),
-            "csch is undefined at 0",
+            "csch() is undefined at 0",
         ),
         Node::Coth(a) => domain(
             1.0 / evaluate(arena, *a, vars)?.tanh(),
-            "coth is undefined at 0",
+            "coth() is undefined at 0",
         ),
 
         Node::Asinh(a) => Ok(evaluate(arena, *a, vars)?.asinh()),
-        Node::Acosh(a) => domain(evaluate(arena, *a, vars)?.acosh(), "acosh needs x >= 1"),
-        Node::Atanh(a) => domain(evaluate(arena, *a, vars)?.atanh(), "atanh needs |x| < 1"),
+        Node::Acosh(a) => domain(evaluate(arena, *a, vars)?.acosh(), "acosh(x) needs x >= 1"),
+        Node::Atanh(a) => domain(evaluate(arena, *a, vars)?.atanh(), "atanh(x) needs |x| < 1"),
 
         Node::Asech(a) => domain(
             (1.0 / evaluate(arena, *a, vars)?).acosh(),
-            "asech needs 0 < x <= 1",
+            "asech(x) needs 0 < x <= 1",
         ),
         Node::Acsch(a) => domain(
             (1.0 / evaluate(arena, *a, vars)?).asinh(),
-            "acsch is undefined at 0",
+            "acsch() is undefined at 0",
         ),
         Node::Acoth(a) => domain(
             (1.0 / evaluate(arena, *a, vars)?).atanh(),
-            "acoth needs |x| > 1",
+            "acoth(x) needs |x| > 1",
         ),
 
-        Node::Ln(a) => domain(evaluate(arena, *a, vars)?.ln(), "ln needs x > 0"),
-        Node::Log(a) => domain(evaluate(arena, *a, vars)?.log10(), "log needs x > 0"),
+        Node::Ln(a) => domain(evaluate(arena, *a, vars)?.ln(), "ln(x) needs x > 0"),
+        Node::Log(a) => domain(evaluate(arena, *a, vars)?.log10(), "log(x) needs x > 0"),
         Node::LogBase(base, arg) => {
             let b = evaluate(arena, *base, vars)?;
             let x = evaluate(arena, *arg, vars)?;
@@ -151,7 +153,7 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
             Ok(x.log(b))
         }
 
-        Node::Sqrt(a) => domain(evaluate(arena, *a, vars)?.sqrt(), "sqrt needs x >= 0"),
+        Node::Sqrt(a) => domain(evaluate(arena, *a, vars)?.sqrt(), "sqrt(x) needs x >= 0"),
         Node::Cbrt(a) => Ok(evaluate(arena, *a, vars)?.cbrt()),
         Node::Root(n, x) => {
             let n = evaluate(arena, *n, vars)?;
@@ -165,19 +167,19 @@ pub fn evaluate(arena: &[Node], index: u32, vars: &VariableValues) -> Result<f64
                     "Root of a negative number needs an odd integer index",
                 ))
             } else {
-                overflow(r)
+                domain(r, "Root is too large to represent")
             }
         }
 
-        Node::Factorial(a) => {
-            factorial(evaluate(arena, *a, vars)?).ok_or(EvaluationError::FactorialDomain)
-        }
+        Node::Factorial(a) => factorial(evaluate(arena, *a, vars)?).ok_or(EvaluationError::Domain(
+            "Factorial is only defined for integers from 0-170",
+        )),
     }
 }
 
 /// Real n-th root. Odd integer `n` accepts negative `x` (root_3(-8) = -2);
 /// otherwise a negative `x` gives NaN. `n == 0` gives NaN.
-pub(crate) fn nth_root(n: f64, x: f64) -> f64 {
+pub fn nth_root(n: f64, x: f64) -> f64 {
     if n == 0.0 {
         return f64::NAN;
     }
@@ -201,12 +203,12 @@ pub(crate) fn nth_root(n: f64, x: f64) -> f64 {
 /// n! for integers 0..=170. Returns `None` for negatives, non-integers, NaN,
 /// and anything above 170 (which overflows f64). Exact up to 22!, then
 /// accurate to within a few ulps.
-pub(crate) fn factorial(x: f64) -> Option<f64> {
+pub fn factorial(x: f64) -> Option<f64> {
     if x < 0.0 || x.fract() != 0.0 || x > 170.0 {
         return None;
     }
     let mut acc = 1.0;
-    for i in 2..=(x as u32) {
+    for i in 2..=(x as u8) {
         acc *= i as f64;
     }
     Some(acc)
@@ -259,7 +261,7 @@ fn eval_angle(
         Node::Rad(inner) => f_rad(evaluate(arena, *inner, vars)?),
         _ => f_rad(evaluate(arena, index, vars)?),
     };
-    domain(v, "Trig function is undefined as this angle")
+    domain(v, "Trig function is undefined at this angle")
 }
 
 /// `v` if finite, otherwise a domain error carrying `msg`. For functions where NaN or
@@ -270,17 +272,6 @@ fn domain(v: f64, msg: &'static str) -> Result<f64, EvaluationError> {
         Ok(v)
     } else {
         Err(EvaluationError::Domain(msg))
-    }
-}
-
-/// `v` if finite, otherwise `Overflow`. For operations on finite inputs where overflow
-/// is the only way to go wrong.
-#[inline]
-fn overflow(v: f64) -> Result<f64, EvaluationError> {
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(EvaluationError::Overflow)
     }
 }
 
@@ -305,6 +296,7 @@ pub enum EvaluationResult {
 /// If `root` is an `Node::Equation`, all distinct variables referenced in `arena` are
 /// collected via [`collect_variables`], then filtered down to those not already bound in
 /// `vars` via [`retain`]:
+///
 /// - **0 free variables**: both sides are evaluated and returned as `EvaluationResult::Verified`.
 /// - **1 free variable**: the equation is solved for it via [`newton`] (trying a few initial
 ///   guesses), and the result is returned as `EvaluationResult::Solved`.\
@@ -353,7 +345,7 @@ pub fn evaluate_or_solve(
             let &(unknown_hash, start, end) = free.iter().next().unwrap();
             let name = src[start as usize..end as usize].to_string();
 
-            let mut probe = vars.fork_probe(unknown_hash);
+            let mut probe = vars.fork_probe(unknown_hash)?;
             let mut f = |x: f64| -> Result<f64, String> {
                 probe.set_last(x);
                 let l = evaluate(arena, lhs_idx, &probe).map_err(|e| e.to_string())?;
@@ -757,5 +749,30 @@ mod tests {
         assert_eq!(parse_and_eval("0/5"), 0.0);
         assert_eq!(parse_and_eval("tan(45)"), 1.0);
         assert!((parse_and_eval("coth(1000)") - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_assign_past_limit() {
+        let mut vars = VariableValues::new();
+        let mut tokens = Vec::new();
+        let mut arena = Vec::new();
+
+        for i in 0..=VARIABLE_LIMIT {
+            let a = (b'a' + (i / 26) as u8) as char;
+            let b = (b'a' + (i % 26) as u8) as char;
+            let src = format!("q{a}{b}=1");
+
+            arena.clear();
+            Tokenizer::new(&src).tokenize(&mut tokens).unwrap();
+            let root = Parser::new(&tokens, &src, &mut arena).parse().unwrap();
+            let result = try_assign(&arena, root, &mut vars);
+
+            assert_eq!(
+                result.is_err(),
+                i == VARIABLE_LIMIT,
+                "line {}: {src}",
+                i + 1
+            );
+        }
     }
 }

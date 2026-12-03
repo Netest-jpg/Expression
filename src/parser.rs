@@ -397,9 +397,9 @@ impl<'src, 'arena> Parser<'src, 'arena> {
             _ => None,
         };
         let mode = match unit {
-            Some(m) => {
+            Some(angle) => {
                 self.advance();
-                m
+                angle
             }
             None => self.angle,
         };

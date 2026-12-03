@@ -53,7 +53,6 @@ pub fn write_tokens<W: Write>(out: &mut W, tokens: &[Token], src: &str) -> std::
     Ok(())
 }
 
-#[inline]
 pub fn write_value<W: Write>(out: &mut W, value: f64) -> std::io::Result<()> {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         let mut buf = core::fmt::NumBuffer::<i64>::new();
@@ -251,7 +250,6 @@ fn write_child<W: Write>(
     }
 }
 
-#[inline]
 fn write_unary_recursive<W: Write>(
     out: &mut W,
     name: &str,
