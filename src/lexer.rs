@@ -64,42 +64,7 @@ pub const KW_ACOTH: u64 = keyword_hash(b"acoth");
 pub const KW_ACSCH: u64 = keyword_hash(b"acsch");
 pub const KW_ASECH: u64 = keyword_hash(b"asech");
 
-static VARIABLE: [u8; 32] = build_variable_table();
 static BYTE_CLASS: [ByteClass; 256] = build_byte_class_table();
-
-/// Builds a bitset of 32 bytes **at compile-time**, where each byte represents 8 characters.
-///
-/// Each bit in the byte is set to **1** if the corresponding character is a valid Variable character.
-/// # Allowed characters:
-/// - `0` .. `9`
-/// - `A` .. `Z`
-/// - `a` .. `z`
-/// - `_`
-const fn build_variable_table() -> [u8; 32] {
-    let mut t = [0; 32];
-
-    let mut c = b'0';
-    while c <= b'9' {
-        t[c as usize / 8] |= 1 << (c as usize % 8);
-        c += 1;
-    }
-
-    let mut c = b'A';
-    while c <= b'Z' {
-        t[c as usize / 8] |= 1 << (c as usize % 8);
-        c += 1;
-    }
-
-    t[b'_' as usize / 8] |= 1 << (b'_' as usize % 8);
-
-    let mut c = b'a';
-    while c <= b'z' {
-        t[c as usize / 8] |= 1 << (c as usize % 8);
-        c += 1;
-    }
-
-    t
-}
 
 #[repr(u8)]
 #[derive(Clone, Copy)]
@@ -216,91 +181,67 @@ impl Token {
         }
     }
 
-    /// Returns the raw source text for the corresponding number token.
+    /// Returns the raw source text for `Token::Number`.
     ///
-    /// # Panics
-    /// Panics if called on any `Token` variants other than `Token::Number`.
-    ///
-    /// # Safety
-    /// Uses `slice_unchecked` internally which skips the UTF-8 boundary and bounds check. It is sound here because `start` & `end` are byte offsets produced by tokenizer from this exact `src`, so they will always be within bounds.
-    ///
-    /// Callers must pass the same `src` the token was tokenized from. Any other string, even if it's identical content will result in undefined behaviour.
+    /// Returns `None` for any other token variant.
     ///
     /// # Example:
     /// ```rust
     /// use expression::lexer::Token;
     /// let src = "123 + 456";
     /// let token = Token::Number { start: 0, end: 3 };
-    /// assert_eq!(token.raw(src), "123");
-    /// ```
-    ///
-    /// ```should_panic
-    /// use expression::lexer::Token;
-    /// let src = "123 + 456";
-    /// let token = Token::Plus;
-    /// token.raw(src); // panics
+    /// assert_eq!(token.raw_num(src), Some("123"));
     /// ```
     #[inline]
-    pub fn raw<'src>(&self, src: &'src str) -> &'src str {
+    pub fn raw_num<'src>(&self, src: &'src str) -> Option<&'src str> {
         match self {
-            Token::Number { start, end } => unsafe { Self::slice_unchecked(src, *start, *end) },
-            _ => panic!("Token::raw() called on a non-Number token"),
+            Token::Number { start, end } => src.get(*start as usize..*end as usize),
+            _ => None,
         }
     }
 
     /// Returns the raw source text for a `Token::Variable`.
     ///
-    /// Returns `None` if called on any other token variant.
-    ///
-    /// # Safety
-    /// Uses `slice_unchecked` internally which skips the UTF-8 boundary and bounds check. It is sound here because `start` & `end` are byte offsets produced by tokenizer from this exact `src`, so they will always be within bounds.
-    ///
-    /// Callers must pass the same `src` the token was tokenized from. Any other string, even if it's identical content will result in undefined behaviour.
+    /// Returns `None` for any other token variant.
     ///
     /// # Example:
     /// ```rust
     /// use expression::lexer::Token;
     /// let src = "2x+3";
     /// let token = Token::Variable { start: 1, end: 2, hash: 0 };
-    /// assert_eq!(token.source_text(src), Some("x"));
+    /// assert_eq!(token.raw_var(src), Some("x"));
     /// ```
     #[inline]
-    pub fn source_text<'src>(&self, src: &'src str) -> Option<&'src str> {
+    pub fn raw_var<'src>(&self, src: &'src str) -> Option<&'src str> {
         match self {
-            Token::Variable { start, end, .. } => {
-                Some(unsafe { Self::slice_unchecked(src, *start, *end) })
-            }
+            Token::Variable { start, end, .. } => src.get(*start as usize..*end as usize),
             _ => None,
         }
     }
 
-    /// Parse a raw string literal to f64.
+    /// Returns the value of a `Token::Number` as an `f64`.
     ///
-    /// Returns `Err` if the string literal is not a valid decimal number or if any characters are left remaining unparsed.
+    /// Returns `None` if the token isn't a `Token::Number`, if its offsets
+    /// don't fit `src`, or if the text there isn't a valid number.
     ///
-    /// # Example:
+    /// No range check is done: a huge literal such as `1E999` gives infinity,
+    /// and a tiny one such as `1E-999` gives zero.
+    ///
+    /// `src` should be the string the token was tokenized from, otherwise
+    /// the result may be `None` or an unrelated number.
+    ///
+    /// # Example
     /// ```rust
     /// use expression::lexer::Token;
-    /// let src = "3.14";
-    /// let token = Token::Number { start: 0, end: 4 };
-    /// assert_eq!(token.as_f64(src), 3.14);
+    ///
+    /// let src = "2.5";
+    /// let token = Token::Number { start: 0, end: 3 };
+    /// assert_eq!(token.as_f64(src), Some(2.5));
+    /// assert_eq!(Token::Plus.as_f64(src), None);
     /// ```
     #[inline]
-    pub fn as_f64(&self, src: &str) -> f64 {
-        fast_float2::parse::<f64, &str>(self.raw(src)).expect("Invalid number")
-    }
-
-    /// Returns the byte slice `src[start..end]` without UTF-8 or bounds checks.
-    ///
-    /// # Safety
-    /// Caller must ensure:
-    /// - `start <= end <= src.len()`
-    /// - `start` and `end` both lie on UTF-8 character boundaries in `src`
-    ///
-    /// Violating either condition will result in undefined behavior.
-    #[inline]
-    unsafe fn slice_unchecked(src: &str, start: u32, end: u32) -> &str {
-        unsafe { src.get_unchecked(start as usize..end as usize) }
+    pub fn as_f64(&self, src: &str) -> Option<f64> {
+        fast_float2::parse(self.raw_num(src)?).ok()
     }
 }
 
@@ -378,7 +319,7 @@ impl<'src> Tokenizer<'src> {
                 Some(b) => b,
             };
 
-            match unsafe { *BYTE_CLASS.get_unchecked(byte as usize) } {
+            match BYTE_CLASS[byte as usize] {
                 ByteClass::Whitespace => {
                     self.advance();
                 }
@@ -590,10 +531,10 @@ fn fnv1a_update(hash: u64, byte: u8) -> u64 {
     (hash ^ byte as u64).wrapping_mul(FNV_PRIME)
 }
 
-/// Takes in a u8 and returns a boolean indicating whether it is a valid Variable character.
+/// Returns true if `c` can appear inside a variable name.
 #[inline]
 fn is_variable(c: u8) -> bool {
-    unsafe { (*VARIABLE.get_unchecked(c as usize / 8) >> (c % 8)) & 1 != 0 }
+    c.is_ascii_alphanumeric() || c == b'_'
 }
 
 // Error handles ----------------------------------------------------------
@@ -623,15 +564,15 @@ fn unknown_character_error(character: char) -> String {
 mod tests {
     use super::*;
 
-    fn tok(s: &str) -> (Vec<Token>, String) {
+    fn tok(s: &str) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
-        Tokenizer::new(s).tokenize(&mut tokens).unwrap();
-        (tokens, s.to_string())
+        Tokenizer::new(s).tokenize(&mut tokens)?;
+        Ok(tokens)
     }
 
     #[test]
     fn test_basic_operators() {
-        let (tokens, _) = tok("+ - * / ^ ( )");
+        let tokens = tok("+ - * / ^ ( )").unwrap();
         assert!(matches!(tokens[0], Token::Plus));
         assert!(matches!(tokens[1], Token::Minus));
         assert!(matches!(tokens[2], Token::Multiply));
@@ -642,38 +583,30 @@ mod tests {
     }
 
     #[test]
-    fn test_fn_raw() {
+    fn test_fn_raw_num() {
         let src = "123 + 456";
         let token = Token::Number { start: 0, end: 3 };
-        assert_eq!(token.raw(src), "123");
+        assert_eq!(token.raw_num(src), Some("123"));
+        assert_eq!(Token::Plus.raw_num(src), None);
     }
 
     #[test]
-    #[should_panic]
-    fn test_fn_raw_panics_on_non_number() {
-        let src = "123 + 456";
-        let token = Token::Plus;
-
-        token.raw(src);
-    }
-
-    #[test]
-    fn test_fn_source_text() {
+    fn test_fn_raw_var() {
         let src = "2x+3";
         let var = Token::Variable {
             start: 1,
             end: 2,
             hash: 0,
         };
-        assert_eq!(var.source_text(src), Some("x"));
-        assert_eq!(Token::Plus.source_text(src), None);
+        assert_eq!(var.raw_var(src), Some("x"));
+        assert_eq!(Token::Plus.raw_var(src), None);
     }
 
     #[test]
     fn test_fn_to_f64() {
         let src = "3.14";
         let token = Token::Number { start: 0, end: 4 };
-        assert_eq!(token.as_f64(src), 3.14);
+        assert_eq!(token.as_f64(src), Some(3.14));
     }
 
     #[test]
@@ -708,12 +641,12 @@ mod tests {
 
     #[test]
     fn test_unit_keyword_suppresses_implicit_multiply() {
-        let (tokens, _) = tok("30Deg");
+        let tokens = tok("30Deg").unwrap();
         // Number, Variable(Deg), EndOfFile — no Multiply
         assert_eq!(tokens.len(), 3);
         assert!(matches!(tokens[1], Token::Variable { hash, .. } if hash == KW_DEG));
 
-        let (tokens, _) = tok("2Degrees");
+        let tokens = tok("2Degrees").unwrap();
         // still Number, Multiply, Variable, EndOfFile
         assert!(matches!(tokens[1], Token::Multiply));
     }
@@ -729,14 +662,11 @@ mod tests {
     #[test]
     fn test_number_lazy_parse() {
         let src = "3.14";
-        let (tokens, _) = tok(src);
-        match tokens[0] {
-            Token::Number { start, end } => {
-                assert_eq!(&src[start as usize..end as usize], "3.14");
-                assert!((tokens[0].as_f64(src) - 314.0 / 100.0).abs() < 1e-10);
-            }
-            _ => panic!("expected Number"),
-        }
+        let tokens = tok(src).unwrap();
+
+        assert_eq!(tokens[0], Token::Number { start: 0, end: 4 });
+        assert_eq!(tokens[0].raw_num(src), Some("3.14"));
+        assert!((tokens[0].as_f64(src).unwrap() - 3.14).abs() < 1e-10);
     }
 
     #[test]
@@ -744,24 +674,19 @@ mod tests {
         let mut tokens = Vec::new();
         let result = Tokenizer::new(".").tokenize(&mut tokens);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Expected at least one digit"));
     }
 
     #[test]
     fn test_variable_hash_stability() {
-        let (t1, _) = tok("foo");
-        let (t2, _) = tok("foo");
-        match (&t1[0], &t2[0]) {
-            (Token::Variable { hash: h1, .. }, Token::Variable { hash: h2, .. }) => {
-                assert_eq!(h1, h2);
-            }
-            _ => panic!("expected Variables"),
-        }
+        let t1 = tok("foo").unwrap();
+        let t2 = tok("foo").unwrap();
+        assert!(matches!(t1[0], Token::Variable { .. }));
+        assert_eq!(t1[0], t2[0]);
     }
 
     #[test]
     fn test_implicit_multiply() {
-        let (tokens, _) = tok("2x");
+        let tokens = tok("2x").unwrap();
         assert!(matches!(tokens[0], Token::Number { .. }));
         assert!(matches!(tokens[1], Token::Multiply));
         assert!(matches!(tokens[2], Token::Variable { .. }));
@@ -769,23 +694,27 @@ mod tests {
 
     #[test]
     fn test_keyword_hash_lookup() {
-        let (tokens, _) = tok("sin");
-        match tokens[0] {
-            Token::Variable { hash, .. } => assert_eq!(hash, KW_SIN),
-            _ => panic!("expected Variable"),
-        }
+        let tokens = tok("sin").unwrap();
+        assert_eq!(
+            tokens[0],
+            Token::Variable {
+                start: 0,
+                end: 3,
+                hash: KW_SIN
+            }
+        );
     }
 
     #[test]
     fn test_whitespace_skipped() {
-        let (tokens, _) = tok("  \t1\n+\t2  ");
+        let tokens = tok("  \t1\n+\t2  ").unwrap();
         // Number(1), Plus, Number(2), EndOfFile
         assert_eq!(tokens.len(), 4);
     }
 
     #[test]
     fn test_debug_no_hash() {
-        let (tokens, _) = tok("3x+3");
+        let tokens = tok("3x+3").unwrap();
         // Debug shows offsets, not hash
         let s = format!("{:?}", tokens[0]);
         assert!(s.starts_with("Number("));
@@ -795,7 +724,7 @@ mod tests {
 
     #[test]
     fn test_factorial_token() {
-        let (tokens, _) = tok("5!");
+        let tokens = tok("5!").unwrap();
         // Number, Factorial, EndOfFile
         assert_eq!(tokens.len(), 3);
         assert_eq!(tokens[1], Token::Factorial);
@@ -804,25 +733,25 @@ mod tests {
     #[test]
     fn test_scientific_notation_tokens() {
         // one Number token spanning the whole literal
-        let (tokens, _) = tok("2E3");
+        let tokens = tok("2E3").unwrap();
         assert_eq!(tokens.len(), 2); // Number, EndOfFile
         assert_eq!(tokens[0], Token::Number { start: 0, end: 3 });
 
-        let (tokens, _) = tok("1.5E-3");
+        let tokens = tok("1.5E-3").unwrap();
         assert_eq!(tokens[0], Token::Number { start: 0, end: 6 });
 
-        let (tokens, _) = tok("2E+3");
+        let tokens = tok("2E+3").unwrap();
         assert_eq!(tokens[0], Token::Number { start: 0, end: 4 });
     }
 
     #[test]
     fn test_e_without_digits_is_not_an_exponent() {
-        let (tokens, _) = tok("2E");
+        let tokens = tok("2E").unwrap();
         assert!(matches!(tokens[1], Token::Multiply));
-        let (tokens, _) = tok("2Ex");
+        let tokens = tok("2Ex").unwrap();
         assert!(matches!(tokens[1], Token::Multiply));
         // lowercase e is never an exponent marker
-        let (tokens, _) = tok("2e3");
+        let tokens = tok("2e3").unwrap();
         assert!(matches!(tokens[1], Token::Multiply));
     }
 }

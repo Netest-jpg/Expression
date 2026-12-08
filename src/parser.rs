@@ -78,8 +78,6 @@ pub struct Parser<'src, 'arena> {
 }
 
 impl<'src, 'arena> Parser<'src, 'arena> {
-    /// # Safety:
-    /// `tokens` must come from a successful `Tokenizer::tokenize()` call (ending in exactly one `Token::EndOfFile`) - `consume()` and `peek()` are unchecked and rely on that to stay in bounds.
     pub fn new(tokens: &'src [Token], src: &'src str, arena: &'arena mut Vec<Node>) -> Self {
         Parser {
             tokens,
@@ -251,14 +249,9 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
 
     /// Returns `Token` at the current `position` and advances `position` by 1.
-    ///
-    /// # Safety
-    /// This function does not perform bounds checking.
-    /// The caller must ensure that `position` is less than the number of tokens.
-    /// Otherwise, this function invokes undefined behavior.
     #[inline]
     fn consume(&mut self) -> Token {
-        let token = unsafe { self.tokens.get_unchecked(self.position) }.clone();
+        let token = self.peek().clone();
         self.position += 1;
         token
     }
@@ -322,13 +315,9 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
 
     /// Returns `Token` at the current `position`.
-    ///
-    /// # Safety
-    /// This function doesn't perform bounds checking.
-    /// The caller must ensure that `position` must be less than the number of tokens.
     #[inline]
     fn peek(&self) -> &Token {
-        unsafe { self.tokens.get_unchecked(self.position) }
+        self.tokens.get(self.position).unwrap_or(&Token::EndOfFile)
     }
 
     /// Skips to the next position.
