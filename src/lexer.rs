@@ -64,72 +64,7 @@ pub const KW_ACOTH: u64 = keyword_hash(b"acoth");
 pub const KW_ACSCH: u64 = keyword_hash(b"acsch");
 pub const KW_ASECH: u64 = keyword_hash(b"asech");
 
-static BYTE_CLASS: [ByteClass; 256] = build_byte_class_table();
-
-#[repr(u8)]
-#[derive(Clone, Copy)]
-enum ByteClass {
-    Whitespace,
-    Number,
-    Variable,
-    Plus,
-    Minus,
-    Multiply,
-    Divide,
-    Exponent,
-    LeftParenthesis,
-    RightParenthesis,
-    Factorial,
-    Equals,
-    Unknown,
-}
-
-/// Builds a `ByteClass` lookup table at compile time.
-/// Maps every possible byte (0-255) to a `ByteClass` enum variant.
-///
-/// - Whitespace: ` `, `\t`, `\n`, `\r`
-/// - Digits: `0-9`, `.`
-/// - Alpha: `a-z`, `A-Z`
-/// - Operators: `+`, `-`, `*`, `/`, `^`
-/// - Parentheses: `(` , `)`
-/// - Equals: `=`
-/// - Unknown: all other bytes
-const fn build_byte_class_table() -> [ByteClass; 256] {
-    let mut t = [ByteClass::Unknown; 256];
-    t[b' ' as usize] = ByteClass::Whitespace;
-    t[b'\t' as usize] = ByteClass::Whitespace;
-    t[b'\n' as usize] = ByteClass::Whitespace;
-    t[b'\r' as usize] = ByteClass::Whitespace;
-    let mut c = b'0';
-    while c <= b'9' {
-        t[c as usize] = ByteClass::Number;
-        c += 1;
-    }
-    t[b'.' as usize] = ByteClass::Number;
-    let mut c = b'a';
-    while c <= b'z' {
-        t[c as usize] = ByteClass::Variable;
-        c += 1;
-    }
-    let mut c = b'A';
-    while c <= b'Z' {
-        t[c as usize] = ByteClass::Variable;
-        c += 1;
-    }
-    t[b'_' as usize] = ByteClass::Variable;
-    t[b'+' as usize] = ByteClass::Plus;
-    t[b'-' as usize] = ByteClass::Minus;
-    t[b'*' as usize] = ByteClass::Multiply;
-    t[b'/' as usize] = ByteClass::Divide;
-    t[b'^' as usize] = ByteClass::Exponent;
-    t[b'(' as usize] = ByteClass::LeftParenthesis;
-    t[b')' as usize] = ByteClass::RightParenthesis;
-    t[b'!' as usize] = ByteClass::Factorial;
-    t[b'=' as usize] = ByteClass::Equals;
-    t
-}
-
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Number { start: u32, end: u32 },
     Variable { start: u32, end: u32, hash: u64 },
@@ -155,7 +90,7 @@ pub const BP_FACTORIAL: u8 = 40;
 impl Token {
     /// Returns the Left Binding Power (LBP) of a [`Token`]
     #[inline]
-    pub fn lbp(&self) -> u8 {
+    pub const fn lbp(&self) -> u8 {
         match self {
             Token::Equals => BP_EQUALS,
             Token::Plus | Token::Minus => BP_ADD,
@@ -170,7 +105,7 @@ impl Token {
 
     /// Returns the Right Binding Power (RBP) of a [`Token`] for right-associative operators
     #[inline]
-    pub fn rbp(&self) -> u8 {
+    pub const fn rbp(&self) -> u8 {
         match self {
             Token::Equals => BP_EQUALS - 1,
             Token::Plus | Token::Minus => BP_ADD,
@@ -245,25 +180,6 @@ impl Token {
     }
 }
 
-impl std::fmt::Debug for Token {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Token::Number { start, end } => write!(f, "Number([{start}..{end}])"),
-            Token::Variable { start, end, .. } => write!(f, "Variable([{start}..{end}])"),
-            Token::Plus => write!(f, "+"),
-            Token::Minus => write!(f, "-"),
-            Token::Multiply => write!(f, "*"),
-            Token::Divide => write!(f, "/"),
-            Token::Exponent => write!(f, "^"),
-            Token::LeftParenthesis => write!(f, "("),
-            Token::RightParenthesis => write!(f, ")"),
-            Token::Factorial => write!(f, "!"),
-            Token::Equals => write!(f, "="),
-            Token::EndOfFile => write!(f, "EndOfFile"),
-        }
-    }
-}
-
 pub struct Tokenizer<'src> {
     src: &'src str,
     pos: usize,
@@ -319,12 +235,12 @@ impl<'src> Tokenizer<'src> {
                 Some(b) => b,
             };
 
-            match BYTE_CLASS[byte as usize] {
-                ByteClass::Whitespace => {
+            match byte {
+                b' ' | b'\t' | b'\n' | b'\r' => {
                     self.advance();
                 }
 
-                ByteClass::Number => {
+                b'0'..=b'9' | b'.' => {
                     let token = self.read_number()?;
                     // implicit multiply: "2x" → Number Asterisk Variable
                     // doesn't perform for "Deg" and "Rad"
@@ -336,56 +252,56 @@ impl<'src> Tokenizer<'src> {
                     }
                 }
 
-                ByteClass::Variable => {
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                     tokens.push(self.read_variable());
                 }
 
-                ByteClass::Plus => {
+                b'+' => {
                     self.advance();
                     tokens.push(Token::Plus);
                 }
 
-                ByteClass::Minus => {
+                b'-' => {
                     self.advance();
                     tokens.push(Token::Minus);
                 }
 
-                ByteClass::Multiply => {
+                b'*' => {
                     self.advance();
                     tokens.push(Token::Multiply);
                 }
 
-                ByteClass::Divide => {
+                b'/' => {
                     self.advance();
                     tokens.push(Token::Divide);
                 }
 
-                ByteClass::Exponent => {
+                b'^' => {
                     self.advance();
                     tokens.push(Token::Exponent);
                 }
 
-                ByteClass::LeftParenthesis => {
+                b'(' => {
                     self.advance();
                     tokens.push(Token::LeftParenthesis);
                 }
 
-                ByteClass::RightParenthesis => {
+                b')' => {
                     self.advance();
                     tokens.push(Token::RightParenthesis);
                 }
 
-                ByteClass::Factorial => {
+                b'!' => {
                     self.advance();
                     tokens.push(Token::Factorial);
                 }
 
-                ByteClass::Equals => {
+                b'=' => {
                     self.advance();
                     tokens.push(Token::Equals);
                 }
 
-                ByteClass::Unknown => {
+                _ => {
                     let character = self.src[self.pos..].chars().next().unwrap();
                     return Err(unknown_character_error(character));
                 }
@@ -604,23 +520,14 @@ mod tests {
 
     #[test]
     fn test_fn_to_f64() {
-        let src = "3.14";
-        let token = Token::Number { start: 0, end: 4 };
-        assert_eq!(token.as_f64(src), Some(3.14));
+        let token = Token::Number { start: 0, end: 3 };
+        assert_eq!(token.as_f64("2.5"), Some(2.5));
+        assert_eq!(Token::Plus.as_f64("2.5"), None);
     }
 
     #[test]
     fn test_fn_tokenize() {
-        let src = "2x+3";
-        let mut expression = Tokenizer::new(src);
-        let mut tokens = Vec::new();
-        expression.tokenize(&mut tokens).unwrap();
-        assert_eq!(tokens.len(), 6);
-        assert_eq!(tokens[0], Token::Number { start: 0, end: 1 });
-        assert_eq!(tokens[1], Token::Multiply);
-        assert_eq!(tokens[3], Token::Plus);
-        assert_eq!(tokens[4], Token::Number { start: 3, end: 4 });
-        assert_eq!(tokens[5], Token::EndOfFile);
+        let tokens = tok("2x+3").unwrap();
 
         assert_eq!(tokens.len(), 6);
         assert_eq!(tokens[0], Token::Number { start: 0, end: 1 });
@@ -633,10 +540,9 @@ mod tests {
 
     #[test]
     fn test_fn_read_number() {
-        let src = "1234";
-        let mut expression = Tokenizer::new(src);
-        let result = expression.read_number();
-        assert_eq!(result, Ok(Token::Number { start: 0, end: 4 }));
+        let mut expression = Tokenizer::new("1234");
+        let result = expression.read_number().unwrap();
+        assert_eq!(result, Token::Number { start: 0, end: 4 });
     }
 
     #[test]
@@ -652,21 +558,19 @@ mod tests {
     }
 
     #[test]
-    fn tests_fn_read_variable() {
-        let src = "2hello";
-        let mut expression = Tokenizer::new(src);
-        let result = expression.read_variable();
-        assert!(matches!(result, Token::Variable { .. }));
+    fn test_fn_read_variable() {
+        let result = Tokenizer::new("x9+1").read_variable();
+        assert_eq!(result.raw_var("x9+1"), Some("x9"));
     }
 
     #[test]
     fn test_number_lazy_parse() {
-        let src = "3.14";
+        let src = "2.5";
         let tokens = tok(src).unwrap();
 
-        assert_eq!(tokens[0], Token::Number { start: 0, end: 4 });
-        assert_eq!(tokens[0].raw_num(src), Some("3.14"));
-        assert!((tokens[0].as_f64(src).unwrap() - 3.14).abs() < 1e-10);
+        assert_eq!(tokens[0], Token::Number { start: 0, end: 3 });
+        assert_eq!(tokens[0].raw_num(src), Some("2.5"));
+        assert!((tokens[0].as_f64(src).unwrap() - 2.5).abs() < 1e-10);
     }
 
     #[test]
@@ -710,16 +614,6 @@ mod tests {
         let tokens = tok("  \t1\n+\t2  ").unwrap();
         // Number(1), Plus, Number(2), EndOfFile
         assert_eq!(tokens.len(), 4);
-    }
-
-    #[test]
-    fn test_debug_no_hash() {
-        let tokens = tok("3x+3").unwrap();
-        // Debug shows offsets, not hash
-        let s = format!("{:?}", tokens[0]);
-        assert!(s.starts_with("Number("));
-        let s = format!("{:?}", tokens[2]);
-        assert!(s.starts_with("Variable("));
     }
 
     #[test]

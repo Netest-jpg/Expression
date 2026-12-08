@@ -719,7 +719,7 @@ mod tests {
             "csch(0)",
             "coth(0)",
         ] {
-            assert!(try_eval(src).is_err(), "{src} should fail");
+            assert!(try_eval(src).is_err());
         }
     }
 
