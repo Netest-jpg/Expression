@@ -2,3 +2,4 @@
 dhat-heap.json
 profile.json.gz
 .DS_Store
+/benches
