@@ -1,68 +1,7 @@
-const FNV_OFFSET: u64 = 14695981039346656037;
-const FNV_PRIME: u64 = 1099511628211;
-
-/// Computes hash for a byte slice using the FNV-1a algorithm at compile time.
-///
-/// **FNV-1a algorithm:**
-///
-/// `hash = (hash ^ byte).wrapping_mul(FNV_PRIME)`
-///
-/// `FNV_OFFSET` is used as the initial hash value.
-/// # Returns
-/// The hash of the bytes.
-const fn keyword_hash(bytes: &[u8]) -> u64 {
-    let mut hash = FNV_OFFSET;
-    let mut i = 0;
-    while i < bytes.len() {
-        hash = (hash ^ bytes[i] as u64).wrapping_mul(FNV_PRIME);
-        i += 1;
-    }
-    hash
-}
-
-pub const KW_LN: u64 = keyword_hash(b"ln");
-pub const KW_LOG: u64 = keyword_hash(b"log");
+use crate::hash::{EMPTY, keyword_hash, update};
 
 pub const KW_DEG: u64 = keyword_hash(b"Deg");
 pub const KW_RAD: u64 = keyword_hash(b"Rad");
-
-pub const KW_SIN: u64 = keyword_hash(b"sin");
-pub const KW_COS: u64 = keyword_hash(b"cos");
-pub const KW_TAN: u64 = keyword_hash(b"tan");
-
-pub const KW_SEC: u64 = keyword_hash(b"sec");
-pub const KW_CSC: u64 = keyword_hash(b"csc");
-pub const KW_COT: u64 = keyword_hash(b"cot");
-
-pub const KW_SQRT: u64 = keyword_hash(b"sqrt");
-pub const KW_CBRT: u64 = keyword_hash(b"cbrt");
-
-pub const KW_PI: u64 = keyword_hash(b"pi");
-pub const KW_E: u64 = keyword_hash(b"e");
-
-pub const KW_ASIN: u64 = keyword_hash(b"asin");
-pub const KW_ACOS: u64 = keyword_hash(b"acos");
-pub const KW_ATAN: u64 = keyword_hash(b"atan");
-
-pub const KW_ACSC: u64 = keyword_hash(b"acsc");
-pub const KW_ASEC: u64 = keyword_hash(b"asec");
-pub const KW_ACOT: u64 = keyword_hash(b"acot");
-
-pub const KW_SINH: u64 = keyword_hash(b"sinh");
-pub const KW_COSH: u64 = keyword_hash(b"cosh");
-pub const KW_TANH: u64 = keyword_hash(b"tanh");
-
-pub const KW_SECH: u64 = keyword_hash(b"sech");
-pub const KW_COTH: u64 = keyword_hash(b"coth");
-pub const KW_CSCH: u64 = keyword_hash(b"csch");
-
-pub const KW_ASINH: u64 = keyword_hash(b"asinh");
-pub const KW_ACOSH: u64 = keyword_hash(b"acosh");
-pub const KW_ATANH: u64 = keyword_hash(b"atanh");
-
-pub const KW_ACOTH: u64 = keyword_hash(b"acoth");
-pub const KW_ACSCH: u64 = keyword_hash(b"acsch");
-pub const KW_ASECH: u64 = keyword_hash(b"asech");
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
@@ -78,106 +17,6 @@ pub enum Token {
     Equals,
     Factorial,
     EndOfFile,
-}
-
-pub const BP_EQUALS: u8 = 5;
-pub const BP_ADD: u8 = 10;
-pub const BP_MUL: u8 = 20;
-pub const BP_EXP: u8 = 30;
-pub const BP_UNARY: u8 = 25;
-pub const BP_FACTORIAL: u8 = 40;
-
-impl Token {
-    /// Returns the Left Binding Power (LBP) of a [`Token`]
-    #[inline]
-    pub const fn lbp(&self) -> u8 {
-        match self {
-            Token::Equals => BP_EQUALS,
-            Token::Plus | Token::Minus => BP_ADD,
-            Token::Multiply | Token::Divide => BP_MUL,
-            Token::Exponent => BP_EXP,
-            Token::Factorial => BP_FACTORIAL,
-            Token::LeftParenthesis => BP_MUL, // implicit multiply x(0) -> x*0
-            // Number, Variable, RightParenthesis, EndOfFile
-            _ => 0,
-        }
-    }
-
-    /// Returns the Right Binding Power (RBP) of a [`Token`] for right-associative operators
-    #[inline]
-    pub const fn rbp(&self) -> u8 {
-        match self {
-            Token::Equals => BP_EQUALS - 1,
-            Token::Plus | Token::Minus => BP_ADD,
-            Token::Multiply | Token::Divide => BP_MUL,
-            Token::Exponent => BP_EXP - 1,
-            // Number, Variable, Factorial, LeftParenthesis, RightParenthesis, EndOfFile
-            _ => 0,
-        }
-    }
-
-    /// Returns the raw source text for `Token::Number`.
-    ///
-    /// Returns `None` for any other token variant.
-    ///
-    /// # Example:
-    /// ```rust
-    /// use expression::lexer::Token;
-    /// let src = "123 + 456";
-    /// let token = Token::Number { start: 0, end: 3 };
-    /// assert_eq!(token.raw_num(src), Some("123"));
-    /// ```
-    #[inline]
-    pub fn raw_num<'src>(&self, src: &'src str) -> Option<&'src str> {
-        match self {
-            Token::Number { start, end } => src.get(*start as usize..*end as usize),
-            _ => None,
-        }
-    }
-
-    /// Returns the raw source text for a `Token::Variable`.
-    ///
-    /// Returns `None` for any other token variant.
-    ///
-    /// # Example:
-    /// ```rust
-    /// use expression::lexer::Token;
-    /// let src = "2x+3";
-    /// let token = Token::Variable { start: 1, end: 2, hash: 0 };
-    /// assert_eq!(token.raw_var(src), Some("x"));
-    /// ```
-    #[inline]
-    pub fn raw_var<'src>(&self, src: &'src str) -> Option<&'src str> {
-        match self {
-            Token::Variable { start, end, .. } => src.get(*start as usize..*end as usize),
-            _ => None,
-        }
-    }
-
-    /// Returns the value of a `Token::Number` as an `f64`.
-    ///
-    /// Returns `None` if the token isn't a `Token::Number`, if its offsets
-    /// don't fit `src`, or if the text there isn't a valid number.
-    ///
-    /// No range check is done: a huge literal such as `1E999` gives infinity,
-    /// and a tiny one such as `1E-999` gives zero.
-    ///
-    /// `src` should be the string the token was tokenized from, otherwise
-    /// the result may be `None` or an unrelated number.
-    ///
-    /// # Example
-    /// ```rust
-    /// use expression::lexer::Token;
-    ///
-    /// let src = "2.5";
-    /// let token = Token::Number { start: 0, end: 3 };
-    /// assert_eq!(token.as_f64(src), Some(2.5));
-    /// assert_eq!(Token::Plus.as_f64(src), None);
-    /// ```
-    #[inline]
-    pub fn as_f64(&self, src: &str) -> Option<f64> {
-        fast_float2::parse(self.raw_num(src)?).ok()
-    }
 }
 
 pub struct Tokenizer<'src> {
@@ -222,10 +61,7 @@ impl<'src> Tokenizer<'src> {
     pub fn tokenize(&mut self, tokens: &mut Vec<Token>) -> Result<(), String> {
         self.pos = 0;
         tokens.clear();
-        let hint = self.src.len() / 2 + 2;
-        if tokens.capacity() < hint {
-            tokens.reserve(hint - tokens.len());
-        }
+        tokens.reserve(self.src.len() / 2 + 2);
         loop {
             let byte = match self.current() {
                 None => {
@@ -315,7 +151,7 @@ impl<'src> Tokenizer<'src> {
         self.src.as_bytes()
     }
 
-    /// Returns the byte at the current position or `None` if positioned at or past the end of `src`.
+    /// Returns the byte at `pos`, or `None` if `pos >= src.len()`.
     #[inline]
     fn current(&self) -> Option<u8> {
         self.bytes().get(self.pos).copied()
@@ -332,13 +168,13 @@ impl<'src> Tokenizer<'src> {
     /// Hashes the variable starting at `self.pos` without consuming it.
     #[inline]
     fn peek_hash(&self) -> u64 {
-        let mut hash = FNV_OFFSET;
+        let mut hash = EMPTY;
         let mut i = self.pos;
         while let Some(&byte) = self.bytes().get(i) {
             if !is_variable(byte) {
                 break;
             }
-            hash = fnv1a_update(hash, byte);
+            hash = update(hash, byte);
             i += 1;
         }
         hash
@@ -394,11 +230,11 @@ impl<'src> Tokenizer<'src> {
     #[inline]
     fn read_variable(&mut self) -> Token {
         let start = self.pos as u32;
-        let mut hash = FNV_OFFSET;
+        let mut hash = EMPTY;
 
         while let Some(byte) = self.current() {
             if is_variable(byte) {
-                hash = fnv1a_update(hash, byte);
+                hash = update(hash, byte);
                 self.advance();
             } else {
                 break;
@@ -432,19 +268,6 @@ impl<'src> Tokenizer<'src> {
         }
         self.pos = i;
     }
-}
-
-/// Computes hash for one byte using the FNV-1a algorithm.
-///
-/// **FNV-1a algorithm:**
-///
-/// `hash = (hash ^ byte).wrapping_mul(FNV_PRIME)`
-///
-/// # Returns
-/// The hash of a byte.
-#[inline]
-fn fnv1a_update(hash: u64, byte: u8) -> u64 {
-    (hash ^ byte as u64).wrapping_mul(FNV_PRIME)
 }
 
 /// Returns true if `c` can appear inside a variable name.
@@ -487,8 +310,8 @@ mod tests {
     }
 
     #[test]
-    fn test_basic_operators() {
-        let tokens = tok("+ - * / ^ ( )").unwrap();
+    fn test_operators() {
+        let tokens = tok("+ - * / ^ ( ) !").unwrap();
         assert!(matches!(tokens[0], Token::Plus));
         assert!(matches!(tokens[1], Token::Minus));
         assert!(matches!(tokens[2], Token::Multiply));
@@ -496,33 +319,7 @@ mod tests {
         assert!(matches!(tokens[4], Token::Exponent));
         assert!(matches!(tokens[5], Token::LeftParenthesis));
         assert!(matches!(tokens[6], Token::RightParenthesis));
-    }
-
-    #[test]
-    fn test_fn_raw_num() {
-        let src = "123 + 456";
-        let token = Token::Number { start: 0, end: 3 };
-        assert_eq!(token.raw_num(src), Some("123"));
-        assert_eq!(Token::Plus.raw_num(src), None);
-    }
-
-    #[test]
-    fn test_fn_raw_var() {
-        let src = "2x+3";
-        let var = Token::Variable {
-            start: 1,
-            end: 2,
-            hash: 0,
-        };
-        assert_eq!(var.raw_var(src), Some("x"));
-        assert_eq!(Token::Plus.raw_var(src), None);
-    }
-
-    #[test]
-    fn test_fn_to_f64() {
-        let token = Token::Number { start: 0, end: 3 };
-        assert_eq!(token.as_f64("2.5"), Some(2.5));
-        assert_eq!(Token::Plus.as_f64("2.5"), None);
+        assert!(matches!(tokens[7], Token::Factorial));
     }
 
     #[test]
@@ -550,31 +347,34 @@ mod tests {
         let tokens = tok("30Deg").unwrap();
         // Number, Variable(Deg), EndOfFile — no Multiply
         assert_eq!(tokens.len(), 3);
-        assert!(matches!(tokens[1], Token::Variable { hash, .. } if hash == KW_DEG));
+        assert_eq!(
+            tokens[1],
+            Token::Variable {
+                start: 2,
+                end: 5,
+                hash: KW_DEG
+            }
+        );
 
         let tokens = tok("2Degrees").unwrap();
-        // still Number, Multiply, Variable, EndOfFile
-        assert!(matches!(tokens[1], Token::Multiply));
+        assert_eq!(tokens[1], Token::Multiply);
     }
 
     #[test]
     fn test_fn_read_variable() {
         let result = Tokenizer::new("x9+1").read_variable();
-        assert_eq!(result.raw_var("x9+1"), Some("x9"));
+        assert!(matches!(
+            result,
+            Token::Variable {
+                start: 0,
+                end: 2,
+                ..
+            }
+        ));
     }
 
     #[test]
-    fn test_number_lazy_parse() {
-        let src = "2.5";
-        let tokens = tok(src).unwrap();
-
-        assert_eq!(tokens[0], Token::Number { start: 0, end: 3 });
-        assert_eq!(tokens[0].raw_num(src), Some("2.5"));
-        assert!((tokens[0].as_f64(src).unwrap() - 2.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_bare_dot_is_not_number() {
+    fn test_bare_dot_errors() {
         let mut tokens = Vec::new();
         let result = Tokenizer::new(".").tokenize(&mut tokens);
         assert!(result.is_err());
@@ -597,14 +397,14 @@ mod tests {
     }
 
     #[test]
-    fn test_keyword_hash_lookup() {
+    fn test_if_correct_hash() {
         let tokens = tok("sin").unwrap();
         assert_eq!(
             tokens[0],
             Token::Variable {
                 start: 0,
                 end: 3,
-                hash: KW_SIN
+                hash: keyword_hash(b"sin"),
             }
         );
     }
@@ -617,15 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn test_factorial_token() {
-        let tokens = tok("5!").unwrap();
-        // Number, Factorial, EndOfFile
-        assert_eq!(tokens.len(), 3);
-        assert_eq!(tokens[1], Token::Factorial);
-    }
-
-    #[test]
-    fn test_scientific_notation_tokens() {
+    fn test_scientific_notation() {
         // one Number token spanning the whole literal
         let tokens = tok("2E3").unwrap();
         assert_eq!(tokens.len(), 2); // Number, EndOfFile
@@ -639,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn test_e_without_digits_is_not_an_exponent() {
+    fn test_e_without_digits() {
         let tokens = tok("2E").unwrap();
         assert!(matches!(tokens[1], Token::Multiply));
         let tokens = tok("2Ex").unwrap();

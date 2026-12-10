@@ -1,6 +1,6 @@
 use expression::evaluation::EvaluationResult;
-use expression::lexer::{BP_ADD, BP_EXP, BP_MUL, Token};
-use expression::parser::Node;
+use expression::lexer::Token;
+use expression::parser::{BP_ADD, BP_EXP, BP_MUL, Node};
 use std::io::{self, Write};
 
 const EPS: f64 = 1e-9;

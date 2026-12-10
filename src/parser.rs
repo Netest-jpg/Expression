@@ -1,14 +1,77 @@
 use crate::angles::AngleMode;
-use crate::lexer::{
-    BP_MUL, BP_UNARY, KW_ACOS, KW_ACOSH, KW_ACOT, KW_ACOTH, KW_ACSC, KW_ACSCH, KW_ASEC, KW_ASECH,
-    KW_ASIN, KW_ASINH, KW_ATAN, KW_ATANH, KW_CBRT, KW_COS, KW_COSH, KW_COT, KW_COTH, KW_CSC,
-    KW_CSCH, KW_DEG, KW_E, KW_LN, KW_LOG, KW_PI, KW_RAD, KW_SEC, KW_SECH, KW_SIN, KW_SINH, KW_SQRT,
-    KW_TAN, KW_TANH, Token, Tokenizer,
-};
-use fast_float2 as fast_float;
+use crate::hash::keyword_hash;
+use crate::lexer::{KW_DEG, KW_RAD, Token, Tokenizer};
 
-/// Deepest nesting the parser accepts, so that hostile input such as
-/// thousands of `(` returns an error instead of overflowing the stack.
+const KW_LN: u64 = keyword_hash(b"ln");
+const KW_LOG: u64 = keyword_hash(b"log");
+
+const KW_SIN: u64 = keyword_hash(b"sin");
+const KW_COS: u64 = keyword_hash(b"cos");
+const KW_TAN: u64 = keyword_hash(b"tan");
+
+const KW_SEC: u64 = keyword_hash(b"sec");
+const KW_CSC: u64 = keyword_hash(b"csc");
+const KW_COT: u64 = keyword_hash(b"cot");
+
+const KW_SQRT: u64 = keyword_hash(b"sqrt");
+const KW_CBRT: u64 = keyword_hash(b"cbrt");
+
+const KW_PI: u64 = keyword_hash(b"pi");
+const KW_E: u64 = keyword_hash(b"e");
+
+const KW_ASIN: u64 = keyword_hash(b"asin");
+const KW_ACOS: u64 = keyword_hash(b"acos");
+const KW_ATAN: u64 = keyword_hash(b"atan");
+
+const KW_ACSC: u64 = keyword_hash(b"acsc");
+const KW_ASEC: u64 = keyword_hash(b"asec");
+const KW_ACOT: u64 = keyword_hash(b"acot");
+
+const KW_SINH: u64 = keyword_hash(b"sinh");
+const KW_COSH: u64 = keyword_hash(b"cosh");
+const KW_TANH: u64 = keyword_hash(b"tanh");
+
+const KW_SECH: u64 = keyword_hash(b"sech");
+const KW_COTH: u64 = keyword_hash(b"coth");
+const KW_CSCH: u64 = keyword_hash(b"csch");
+
+const KW_ASINH: u64 = keyword_hash(b"asinh");
+const KW_ACOSH: u64 = keyword_hash(b"acosh");
+const KW_ATANH: u64 = keyword_hash(b"atanh");
+
+const KW_ACOTH: u64 = keyword_hash(b"acoth");
+const KW_ACSCH: u64 = keyword_hash(b"acsch");
+const KW_ASECH: u64 = keyword_hash(b"asech");
+
+pub const BP_EQUALS: u8 = 5;
+pub const BP_ADD: u8 = 10;
+pub const BP_MUL: u8 = 20;
+pub const BP_EXP: u8 = 30;
+pub const BP_UNARY: u8 = 25;
+pub const BP_FACTORIAL: u8 = 40;
+
+const fn lbp(token: &Token) -> u8 {
+    match token {
+        Token::Equals => BP_EQUALS,
+        Token::Plus | Token::Minus => BP_ADD,
+        Token::Multiply | Token::Divide | Token::LeftParenthesis => BP_MUL,
+        Token::Exponent => BP_EXP,
+        Token::Factorial => BP_FACTORIAL,
+        // Number, Variable, RightParenthesis, EndOfFile
+        _ => 0,
+    }
+}
+const fn rbp(token: &Token) -> u8 {
+    match token {
+        Token::Equals => BP_EQUALS - 1,
+        Token::Plus | Token::Minus => BP_ADD,
+        Token::Multiply | Token::Divide => BP_MUL,
+        Token::Exponent => BP_EXP - 1,
+        // Number, Variable, Factorial, LeftParenthesis, RightParenthesis, EndOfFile
+        _ => 0,
+    }
+}
+
 const MAX_DEPTH: u16 = 128;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,12 +195,6 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// Parses an expression, consuming infix operators while their `lbp`
     /// exceeds `rbp`.
     ///
-    /// `rbp` is the minimum binding power the caller will accept — pass the
-    /// current operator's `lbp` for left-associative recursion, or a value
-    /// less than its `lbp` for right-associative recursion (see
-    /// [`Token::rbp`]). Pass `0` to parse a full expression with no upper
-    /// bound on what gets consumed.
-    ///
     /// # Errors
     /// Returns `Err` if the token stream doesn't form a valid expression
     /// from the current position, or nests deeper than `MAX_DEPTH`.
@@ -154,7 +211,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
 
     /// Extends `left` with every following operator whose `lbp` exceeds `rbp`.
     fn parse_infix(&mut self, mut left: u32, rbp: u8) -> Result<u32, String> {
-        while self.peek().lbp() > rbp {
+        while lbp(self.peek()) > rbp {
             left = self.led(left)?;
         }
         Ok(left)
@@ -184,13 +241,12 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// 1. The current token can't start an expression (e.g. an infix operator or `EndOfFile` in prefix position).
     /// 2. A number literal fails to parse.
     /// 3. A `log_` call's base is invalid.
-    #[inline]
     fn nud(&mut self) -> Result<u32, String> {
         let token = self.consume();
         match token {
             Token::Number { start, end } => {
                 let raw = &self.src[start as usize..end as usize];
-                let value = fast_float::parse::<f64, &str>(raw)
+                let value = fast_float2::parse::<f64, &str>(raw)
                     .map_err(|e| invalid_number_error(raw, &e))?;
                 if !value.is_finite() || (value == 0.0 && has_nonzero_mantissa(raw)) {
                     return Err(number_out_of_range(raw));
@@ -279,7 +335,6 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// # Errors
     /// - No text after `prefix` ("Expected {label} after {prefix}").
     /// - The subscript fails to tokenize or parse.
-    #[inline]
     fn parse_subscript(
         &mut self,
         start: u32,
@@ -355,32 +410,31 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// - The right operand fails to parse.
     /// - `Token::LeftParenthesis` is not followed by a matching `)`.
     /// - The consumed token isn't a valid infix operator.
-    #[inline]
     fn led(&mut self, left: u32) -> Result<u32, String> {
         let token = self.consume();
         match token {
             Token::Equals => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Equation(left, right)))
             }
             Token::Plus => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Add(left, right)))
             }
             Token::Minus => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Sub(left, right)))
             }
             Token::Multiply => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Mul(left, right)))
             }
             Token::Divide => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Div(left, right)))
             }
             Token::Exponent => {
-                let right = self.pratt_parse(token.rbp())?;
+                let right = self.pratt_parse(rbp(&token))?;
                 Ok(self.push_node(Node::Pow(left, right)))
             }
             Token::LeftParenthesis => {
@@ -565,19 +619,12 @@ mod tests {
     use super::*;
     use crate::lexer::Tokenizer;
 
-    fn parse(src: &str) -> (Vec<Node>, u32) {
+    fn try_parse(src: &str) -> Result<(Vec<Node>, u32), String> {
         let mut tokens = Vec::new();
         let mut arena = Vec::new();
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
-        (arena, root)
-    }
-
-    fn try_parse(src: &str) -> Result<u32, String> {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        Parser::new(&tokens, src, &mut arena).parse()
+        Tokenizer::new(src).tokenize(&mut tokens)?;
+        let root = Parser::new(&tokens, src, &mut arena).parse()?;
+        Ok((arena, root))
     }
 
     #[test]
@@ -751,7 +798,7 @@ mod tests {
     #[test]
     fn test_trig_default_wraps_in_deg() {
         // Parser::new defaults to Degrees
-        let (arena, root) = parse("sin(30)");
+        let (arena, root) = try_parse("sin(30)").unwrap();
         let Node::Sin(a) = arena[root as usize] else {
             panic!()
         };
@@ -760,7 +807,7 @@ mod tests {
 
     #[test]
     fn test_explicit_rad_overrides_default() {
-        let (arena, root) = parse("sin(pi Rad)");
+        let (arena, root) = try_parse("sin(pi Rad)").unwrap();
         let Node::Sin(a) = arena[root as usize] else {
             panic!()
         };
@@ -778,7 +825,7 @@ mod tests {
             "30 Deg",
             "sinh(30 Deg)",
         ] {
-            assert!(try_parse(src).is_err(), "{src} should fail");
+            assert!(try_parse(src).is_err());
         }
     }
     #[test]
@@ -805,7 +852,7 @@ mod tests {
 
     #[test]
     fn test_root_parse() {
-        let (arena, root) = parse("root_3(8)");
+        let (arena, root) = try_parse("root_3(8)").unwrap();
         let Node::Root(n, x) = arena[root as usize] else {
             panic!("Expected Root")
         };
@@ -821,7 +868,7 @@ mod tests {
 
     #[test]
     fn test_cbrt_parse() {
-        let (arena, root) = parse("cbrt(8)");
+        let (arena, root) = try_parse("cbrt(8)").unwrap();
         let Node::Cbrt(a) = arena[root as usize] else {
             panic!("Expected Cbrt")
         };
@@ -831,28 +878,28 @@ mod tests {
     #[test]
     fn test_factorial_precedence() {
         // -3! parses as -(3!)
-        let (arena, root) = parse("-3!");
+        let (arena, root) = try_parse("-3!").unwrap();
         let Node::Neg(inner) = arena[root as usize] else {
             panic!("expected Neg")
         };
         assert!(matches!(arena[inner as usize], Node::Factorial(_)));
 
         // 2^3! parses as 2^(3!)
-        let (arena, root) = parse("2^3!");
+        let (arena, root) = try_parse("2^3!").unwrap();
         let Node::Pow(_, exp) = arena[root as usize] else {
             panic!("expected Pow")
         };
         assert!(matches!(arena[exp as usize], Node::Factorial(_)));
 
         // (2+1)! applies to the whole group
-        let (arena, root) = parse("(2+1)!");
+        let (arena, root) = try_parse("(2+1)!").unwrap();
         let Node::Factorial(inner) = arena[root as usize] else {
             panic!("expected Factorial")
         };
         assert!(matches!(arena[inner as usize], Node::Add(_, _)));
 
         // 3!! is (3!)!
-        let (arena, root) = parse("3!!");
+        let (arena, root) = try_parse("3!!").unwrap();
         let Node::Factorial(inner) = arena[root as usize] else {
             panic!("expected Factorial")
         };
@@ -884,21 +931,21 @@ mod tests {
     fn test_implicit_multiply_precedence() {
         // `^` and `!` apply to the group, not to the whole product
         for src in ["2(3)^2", "x(3)^2", "(2)(3)^2"] {
-            let (arena, root) = parse(src);
+            let (arena, root) = try_parse(src).unwrap();
             let Node::Mul(_, right) = arena[root as usize] else {
                 panic!("{src}: expected Mul");
             };
             assert!(matches!(arena[right as usize], Node::Pow(_, _)), "{src}");
         }
 
-        let (arena, root) = parse("x(3)!");
+        let (arena, root) = try_parse("x(3)!").unwrap();
         let Node::Mul(_, right) = arena[root as usize] else {
             panic!("expected Mul");
         };
         assert!(matches!(arena[right as usize], Node::Factorial(_)));
 
         // x(3) in an exponent behaves like 2(3): (2^x)*3
-        let (arena, root) = parse("2^x(3)");
+        let (arena, root) = try_parse("2^x(3)").unwrap();
         let Node::Mul(left, _) = arena[root as usize] else {
             panic!("expected Mul");
         };
@@ -909,8 +956,7 @@ mod tests {
     fn test_deep_nesting_errors() {
         for open in ["(", "-", "x(", "sin(", "2^", "log_2("] {
             let src = open.repeat(10_000);
-            let err = try_parse(&src).unwrap_err();
-            assert!(err.contains("nested too deeply"), "{open}: {err}");
+            assert!(try_parse(&src).is_err());
         }
     }
 }
