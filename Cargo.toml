@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 dhat = { version = "0.3.3", optional = true }
-fast-float2 = "0.2"
 zmij = "1"
 
 [dev-dependencies]

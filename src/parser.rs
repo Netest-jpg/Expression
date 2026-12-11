@@ -246,8 +246,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
         match token {
             Token::Number { start, end } => {
                 let raw = &self.src[start as usize..end as usize];
-                let value = fast_float2::parse::<f64, &str>(raw)
-                    .map_err(|e| invalid_number_error(raw, &e))?;
+                let value: f64 = raw.parse().unwrap();
                 if !value.is_finite() || (value == 0.0 && has_nonzero_mantissa(raw)) {
                     return Err(number_out_of_range(raw));
                 }
@@ -554,12 +553,6 @@ fn has_nonzero_mantissa(raw: &str) -> bool {
 }
 
 // Error Handles-----------------------------------------------------------
-#[cold]
-#[inline(never)]
-fn invalid_number_error(raw: &str, e: &impl std::fmt::Display) -> String {
-    format!("Invalid number '{}': {}", raw, e)
-}
-
 #[cold]
 #[inline(never)]
 fn number_out_of_range(raw: &str) -> String {

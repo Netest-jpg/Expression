@@ -165,6 +165,12 @@ impl<'src> Tokenizer<'src> {
         self.pos += 1;
     }
 
+    /// Returns the byte after `pos` without consuming anything, or `None` at end of input.
+    #[inline]
+    fn peek_next(&self) -> Option<u8> {
+        self.bytes().get(self.pos + 1).copied()
+    }
+
     /// Hashes the variable starting at `self.pos` without consuming it.
     #[inline]
     fn peek_hash(&self) -> u64 {
@@ -231,9 +237,22 @@ impl<'src> Tokenizer<'src> {
     fn read_variable(&mut self) -> Token {
         let start = self.pos as u32;
         let mut hash = EMPTY;
+        let mut subscript = false;
+        let mut dot_seen = false;
 
         while let Some(byte) = self.current() {
             if is_variable(byte) {
+                hash = update(hash, byte);
+                self.advance();
+                if hash == keyword_hash(b"log_") {
+                    subscript = true;
+                }
+            } else if subscript
+                && !dot_seen
+                && byte == b'.'
+                && self.peek_next().is_some_and(|b| b.is_ascii_digit())
+            {
+                dot_seen = true;
                 hash = update(hash, byte);
                 self.advance();
             } else {
