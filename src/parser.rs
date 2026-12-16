@@ -155,7 +155,7 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Sets the angle unit used when a trig argument has no `Deg`/`Rad` suffix.
+    /// Sets the angle unit
     pub fn set_angle(mut self, mode: AngleMode) -> Self {
         self.angle = mode;
         self
@@ -165,9 +165,8 @@ impl<'src> Parser<'src> {
     /// Appends the nodes to `arena` and returns the index of the root node.
     ///
     /// # Errors:
-    /// Returns `Err` if the tokens don't form a valid expression or if any non-`Token::EndOfFile` tokens remain after the expression is parsed.
-    ///
-    /// E.g., "2+3 4" - here, 4 is a trailing input with no connecting operator
+    /// Returns `Err` if the tokens don't form a valid expression, or if any non-`Token::EndOfFile`
+    /// token remains afterwards (e.g. the `4` in `"2+3 4"`).
     ///
     /// # Example:
     /// ```rust
@@ -191,9 +190,10 @@ impl<'src> Parser<'src> {
     }
 
     /// Parses an expression, consuming infix operators while their `lbp`
-    /// exceeds `rbp`.
+    /// exceeds `rbp`. Pushes the nodes it creates onto `arena` and returns the
+    /// index of the expression's root node.
     ///
-    /// # Errors
+    /// # Errors:
     /// Returns `Err` if the token stream doesn't form a valid expression
     /// from the current position, or nests deeper than `MAX_DEPTH`.
     fn pratt_parse(&mut self, arena: &mut Vec<Node>, rbp: u8) -> Result<u32, String> {
@@ -208,6 +208,11 @@ impl<'src> Parser<'src> {
     }
 
     /// Extends `left` with every following operator whose `lbp` exceeds `rbp`.
+    /// Returns the index of the resulting root node, or `left` unchanged if no
+    /// operator applies.
+    ///
+    /// # Errors:
+    /// Returns `Err` if any [`Self::led`] call fails.
     fn parse_infix(
         &mut self,
         arena: &mut Vec<Node>,
@@ -220,31 +225,35 @@ impl<'src> Parser<'src> {
         Ok(left)
     }
 
-    /// Parses a primary expression: a number, variable/constant, unary minus,
-    /// function call, or parenthesized group.
+    /// Parses a primary expression (number, constant, variable, unary minus,
+    /// function call, or parenthesized group) starting at the current token.
     ///
-    /// Handles:
-    /// 1. `Token::Number` — parses the literal into `Node::Number`.
-    ///     *(Note: Very small non-zero numbers that are too small to be represented as f64 are parsed as 0.0)*
+    /// Pushes the nodes it creates onto `arena` and returns the index of the
+    /// node for the whole primary expression.
     ///
-    /// 2. `Token::Variable` — resolves as follows:
-    ///   - `pi` / `e` → the corresponding constant.
-    ///   - followed by `(`:
-    ///     - name starts with `log_` → parses a `log_<base>(...)` call.
-    ///     - name starts with `root_` → parses a `root_<index>(...)` call.
-    ///     - name matches a known function (e.g. `sin`) → a function call.
-    ///   - otherwise → a plain variable reference. In `x(3)`, [`Self::led`]
-    ///     then handles the implicit multiplication.
+    /// # Errors:
+    /// - The current token can't start an expression, e.g. an infix operator or
+    ///   `EndOfFile` in prefix position (`"*2"`, `"1+"`).
+    /// - A number literal is outside the `f64` range (`"1E999"`).
+    /// - `Deg`/`Rad` appears outside a trig argument (`"Deg = 5"`).
+    /// - A `log_`/`root_` subscript is empty or invalid (`"log_(8)"`).
+    /// - A function call or group is missing its closing `)` (`"sin(30"`).
+    /// - Nesting exceeds `MAX_DEPTH`.
     ///
-    /// 3. `Token::Minus` — unary negation, binds tighter than `*` or `/` but looser than `^` (see [`BP_UNARY`]).
-    ///
-    /// 4. `Token::LeftParenthesis` — parses a fully parenthesized sub-expression.
-    ///
-    /// # Errors
-    /// Returns `Err` if:
-    /// 1. The current token can't start an expression (e.g. an infix operator or `EndOfFile` in prefix position).
-    /// 2. A number literal fails to parse.
-    /// 3. A `log_` call's base is invalid.
+    /// # Example:
+    /// | Input       | Result                                                        |
+    /// |-------------|---------------------------------------------------------------|
+    /// | `3.5`       | `Number(3.5)`                                                 |
+    /// | `pi`, `e`   | `Constant(..)`                                                |
+    /// | `x`         | `Variable(..)`                                                |
+    /// | `x(3)`      | `Variable(..)`; `(` is left for [`Self::led`] (implicit `*`)  |
+    /// | `sin(30)`   | `Sin(Deg(30))`; the wrapper follows the parser's angle mode   |
+    /// | `sin(1 Rad)`| `Sin(Rad(1))`; an explicit suffix overrides the mode          |
+    /// | `sqrt(x)`   | `Sqrt(x)` (likewise `ln`, `cbrt`, `cosh`, ...)                |
+    /// | `log_2(8)`  | `LogBase(2, 8)`                                               |
+    /// | `root_3(8)` | `Root(3, 8)`                                                  |
+    /// | `-x`        | `Neg(x)`; binds tighter than `*`/`/`, looser than `^` ([`BP_UNARY`]) |
+    /// | `(1+2)`     | the inner `Add(..)`; no wrapper node                          |
     fn nud(&mut self, arena: &mut Vec<Node>) -> Result<u32, String> {
         let token = self.consume();
         match token {
@@ -319,22 +328,26 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Parses the infix continuation of an expression whose left operand is
-    /// already parsed, using the just-consumed token as the operator.
+    /// Parses the infix/postfix continuation of `left`, using the just-consumed
+    /// token as the operator.
     ///
-    /// Handles:
-    /// - `Token::Equals` — right-associative; builds `Node::Equation`.
-    /// - `Token::Plus` / `Token::Minus` / `Token::Multiply` / `Token::Divide`
-    ///   — left-associative; build the corresponding arithmetic node.
-    /// - `Token::Exponent` — right-associative; builds `Node::Pow`.
-    /// - `Token::LeftParenthesis` — implicit multiplication (`x(3)` → `x*3`);
-    ///   parses the group, applies any `^` or `!` that follows it, then
-    ///   builds `Node::Mul`.
+    /// Pushes the nodes it creates onto `arena` and returns the index of the
+    /// node combining `left` with its right operand (if any).
     ///
-    /// # Errors
-    /// - The right operand fails to parse.
-    /// - `Token::LeftParenthesis` is not followed by a matching `)`.
-    /// - The consumed token isn't a valid infix operator.
+    /// # Errors:
+    /// - The right operand fails to parse (`"1+"`).
+    /// - `Token::LeftParenthesis` is not followed by a matching `)` (`"2(3"`).
+    /// - The consumed token isn't a valid infix operator (not reachable through
+    ///   [`Self::parse_infix`], which only passes tokens with a non-zero `lbp`).
+    ///
+    /// # Example:
+    /// | Token          | Associativity | Result                                          |
+    /// |----------------|---------------|-------------------------------------------------|
+    /// | `=`            | right         | `Equation(left, right)`                         |
+    /// | `+` `-` `*` `/`| left          | `Add` / `Sub` / `Mul` / `Div`                   |
+    /// | `^`            | right         | `Pow(left, right)`                              |
+    /// | `(`            | implicit `*`  | `Mul(left, group)`; `^`/`!` bind to the group first, so `2(3)^2` is `2*(3^2)` |
+    /// | `!`            | postfix       | `Factorial(left)`                               |
     fn led(&mut self, arena: &mut Vec<Node>, left: u32) -> Result<u32, String> {
         let token = self.consume();
         match token {
@@ -394,16 +407,13 @@ impl<'src> Parser<'src> {
         self.position += 1;
     }
 
-    /// Parses the subscript after `prefix` (e.g. the `2` in `log_2` or `root_2`)
-    /// as its own expression and returns its arena index.
+    /// Parses the subscript after `prefix` (e.g. the `2` in `log_2`) as its own
+    /// expression and returns its arena index. `start`/`end` span the full variable;
+    /// the subscript's token offsets are shifted to match `self.src` so errors point at the right place.
     ///
-    /// `start`/`end` are the byte range of the full variable. The text after
-    /// `prefix` is re-tokenized and parsed with its token offsets shifted to
-    /// match `self.src`, so error messages point at the right place.
-    ///
-    /// # Errors
-    /// - No text after `prefix` ("Expected {label} after {prefix}").
-    /// - The subscript fails to tokenize or parse.
+    /// # Errors:
+    /// Returns `Err` if nothing follows `prefix` ("Expected {label} after {prefix}"),
+    /// or if the subscript fails to tokenize or parse.
     fn parse_subscript(
         &mut self,
         arena: &mut Vec<Node>,
@@ -429,7 +439,9 @@ impl<'src> Parser<'src> {
         parser.parse(arena)
     }
 
-    /// Called after a forward-trig argument is parsed. Consumes a trailing `Deg`/`Rad` if present, otherwise falls back to the parser's default mode.
+    /// Called after a forward-trig argument is parsed. Consumes a trailing `Deg`/`Rad`
+    /// if present, otherwise falls back to the parser's default mode.
+    /// Returns the index of the `Deg`/`Rad` node wrapping `arg`.
     fn parse_angle_unit(&mut self, arena: &mut Vec<Node>, arg: u32) -> u32 {
         let unit = match self.peek() {
             Token::Variable { hash, .. } if *hash == KW_DEG => Some(AngleMode::Degrees),
@@ -454,7 +466,7 @@ impl<'src> Parser<'src> {
 
     /// Consumes the current token if it's `Token::RightParenthesis`
     ///
-    /// # Errors
+    /// # Errors:
     /// Returns `Err` if the current token is not `Token::RightParenthesis`.
     #[inline]
     fn expect_right_parenthesis(&mut self) -> Result<(), String> {
