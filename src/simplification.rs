@@ -338,7 +338,7 @@ mod tests {
         let mut tokens = Vec::new();
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
         let mut arena = Vec::new();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         let simplified = simplify(&mut arena, root);
         (arena, simplified)
     }

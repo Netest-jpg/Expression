@@ -157,9 +157,9 @@ fn main() {
         arena.clear();
         arena.reserve(tokens.len());
 
-        let root = match Parser::new(&tokens, expression, &mut arena)
+        let root = match Parser::new(&tokens, expression)
             .set_angle(settings.angle)
-            .parse()
+            .parse(&mut arena)
         {
             Err(e) => {
                 eprintln!("Error: {e}");

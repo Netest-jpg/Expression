@@ -447,7 +447,7 @@ mod tests {
         let mut arena = Vec::new();
         let vars = VariableValues::new();
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         evaluate(&arena, root, &vars)
     }
 
@@ -546,7 +546,7 @@ mod tests {
         let mut vars = VariableValues::new();
         let src = "x=42";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         let result = try_assign(&arena, root, &mut vars).unwrap();
         assert!(result.is_some());
         let (start, end, val) = result.unwrap();
@@ -562,13 +562,13 @@ mod tests {
         // Assign x=3
         let src = "x=3";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         try_assign(&arena, root, &mut vars).unwrap();
         // evaluate x*x
         arena.clear();
         let src2 = "x*x";
         Tokenizer::new(src2).tokenize(&mut tokens).unwrap();
-        let root2 = Parser::new(&tokens, src2, &mut arena).parse().unwrap();
+        let root2 = Parser::new(&tokens, src2).parse(&mut arena).unwrap();
         assert!((evaluate(&arena, root2, &vars).unwrap() - 9.0).abs() < 1e-10);
     }
 
@@ -580,7 +580,7 @@ mod tests {
         let vars = VariableValues::new();
         let src = "x+2=5";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         let result = evaluate_or_solve(&arena, root, &vars, src).unwrap();
         if let EvaluationResult::Solved { name, values, .. } = result {
             assert_eq!(name, "x");
@@ -598,7 +598,7 @@ mod tests {
         let vars = VariableValues::new();
         let src = "x^2=9";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         let result = evaluate_or_solve(&arena, root, &vars, src).unwrap();
         if let EvaluationResult::Solved { values, count, .. } = result {
             assert_eq!(count, 2, "expected two roots for x^2=9");
@@ -622,7 +622,7 @@ mod tests {
         let vars = VariableValues::new();
         let src = "x+y=5";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         assert!(evaluate_or_solve(&arena, root, &vars, src).is_err());
     }
 
@@ -751,7 +751,7 @@ mod tests {
 
             arena.clear();
             Tokenizer::new(&src).tokenize(&mut tokens).unwrap();
-            let root = Parser::new(&tokens, &src, &mut arena).parse().unwrap();
+            let root = Parser::new(&tokens, &src).parse(&mut arena).unwrap();
             let result = try_assign(&arena, root, &mut vars);
 
             assert_eq!(

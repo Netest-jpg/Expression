@@ -72,7 +72,7 @@ const fn rbp(token: &Token) -> u8 {
     }
 }
 
-const MAX_DEPTH: u16 = 128;
+const MAX_DEPTH: u8 = 128;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
@@ -136,22 +136,20 @@ pub enum Node {
     Equation(u32, u32),
 }
 
-pub struct Parser<'src, 'arena> {
+pub struct Parser<'src> {
     tokens: &'src [Token],
     src: &'src str,
     position: usize,
-    arena: &'arena mut Vec<Node>,
     angle: AngleMode,
-    depth: u16,
+    depth: u8,
 }
 
-impl<'src, 'arena> Parser<'src, 'arena> {
-    pub fn new(tokens: &'src [Token], src: &'src str, arena: &'arena mut Vec<Node>) -> Self {
+impl<'src> Parser<'src> {
+    pub fn new(tokens: &'src [Token], src: &'src str) -> Self {
         Parser {
             tokens,
             src,
             position: 0,
-            arena,
             angle: AngleMode::default(),
             depth: 0,
         }
@@ -164,7 +162,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     }
 
     /// Parses the full token stream into a single expression, consuming the parser.
-    /// Returns the arena index of the root node.
+    /// Appends the nodes to `arena` and returns the index of the root node.
     ///
     /// # Errors:
     /// Returns `Err` if the tokens don't form a valid expression or if any non-`Token::EndOfFile` tokens remain after the expression is parsed.
@@ -180,12 +178,12 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// let mut arena = Vec::new();
     /// let src = "x^2+2*x=2*x-3";
     /// Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-    /// let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+    /// let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
     ///
     /// assert!(matches!(arena[root as usize], Node::Equation(_, _)));
     /// ```
-    pub fn parse(mut self) -> Result<u32, String> {
-        let root = self.pratt_parse(0)?;
+    pub fn parse(mut self, arena: &mut Vec<Node>) -> Result<u32, String> {
+        let root = self.pratt_parse(arena, 0)?;
         if !matches!(self.peek(), Token::EndOfFile) {
             return Err(unexpected_trailing_error(self.peek(), self.src));
         }
@@ -198,21 +196,26 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// # Errors
     /// Returns `Err` if the token stream doesn't form a valid expression
     /// from the current position, or nests deeper than `MAX_DEPTH`.
-    fn pratt_parse(&mut self, rbp: u8) -> Result<u32, String> {
+    fn pratt_parse(&mut self, arena: &mut Vec<Node>, rbp: u8) -> Result<u32, String> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deeply_nested_error());
         }
         self.depth += 1;
-        let left = self.nud()?;
-        let expression = self.parse_infix(left, rbp)?;
+        let left = self.nud(arena)?;
+        let expression = self.parse_infix(arena, left, rbp)?;
         self.depth -= 1;
         Ok(expression)
     }
 
     /// Extends `left` with every following operator whose `lbp` exceeds `rbp`.
-    fn parse_infix(&mut self, mut left: u32, rbp: u8) -> Result<u32, String> {
+    fn parse_infix(
+        &mut self,
+        arena: &mut Vec<Node>,
+        mut left: u32,
+        rbp: u8,
+    ) -> Result<u32, String> {
         while lbp(self.peek()) > rbp {
-            left = self.led(left)?;
+            left = self.led(arena, left)?;
         }
         Ok(left)
     }
@@ -222,6 +225,7 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     ///
     /// Handles:
     /// 1. `Token::Number` — parses the literal into `Node::Number`.
+    ///     *(Note: Very small non-zero numbers that are too small to be represented as f64 are parsed as 0.0)*
     ///
     /// 2. `Token::Variable` — resolves as follows:
     ///   - `pi` / `e` → the corresponding constant.
@@ -241,24 +245,24 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// 1. The current token can't start an expression (e.g. an infix operator or `EndOfFile` in prefix position).
     /// 2. A number literal fails to parse.
     /// 3. A `log_` call's base is invalid.
-    fn nud(&mut self) -> Result<u32, String> {
+    fn nud(&mut self, arena: &mut Vec<Node>) -> Result<u32, String> {
         let token = self.consume();
         match token {
             Token::Number { start, end } => {
                 let raw = &self.src[start as usize..end as usize];
                 let value: f64 = raw.parse().unwrap();
-                if !value.is_finite() || (value == 0.0 && has_nonzero_mantissa(raw)) {
+                if !value.is_finite() {
                     return Err(number_out_of_range(raw));
                 }
-                Ok(self.push_node(Node::Number(value)))
+                Ok(push_node(arena, Node::Number(value)))
             }
 
             Token::Variable { start, end, hash } => {
                 if hash == KW_PI {
-                    return Ok(self.push_node(Node::Constant(std::f64::consts::PI)));
+                    return Ok(push_node(arena, Node::Constant(std::f64::consts::PI)));
                 }
                 if hash == KW_E {
-                    return Ok(self.push_node(Node::Constant(std::f64::consts::E)));
+                    return Ok(push_node(arena, Node::Constant(std::f64::consts::E)));
                 }
                 if hash == KW_DEG || hash == KW_RAD {
                     return Err(
@@ -267,130 +271,52 @@ impl<'src, 'arena> Parser<'src, 'arena> {
                     );
                 }
                 if matches!(self.peek(), Token::LeftParenthesis) {
-                    let src = self.src;
-                    let name = &src[start as usize..end as usize];
+                    let name = &self.src[start as usize..end as usize];
 
                     if name.starts_with("log_") {
-                        let base = self.parse_subscript(start, end, "log_", "base")?;
+                        let base = self.parse_subscript(arena, start, end, "log_", "base")?;
                         self.advance(); // eat '('
-                        let arg = self.pratt_parse(0)?;
+                        let arg = self.pratt_parse(arena, 0)?;
                         self.expect_right_parenthesis()?;
-                        return Ok(self.push_node(Node::LogBase(base, arg)));
+                        return Ok(push_node(arena, Node::LogBase(base, arg)));
                     }
                     if name.starts_with("root_") {
-                        let index = self.parse_subscript(start, end, "root_", "index")?;
+                        let index = self.parse_subscript(arena, start, end, "root_", "index")?;
                         self.advance(); // eat '('
-                        let arg = self.pratt_parse(0)?;
+                        let arg = self.pratt_parse(arena, 0)?;
                         self.expect_right_parenthesis()?;
-                        return Ok(self.push_node(Node::Root(index, arg)));
+                        return Ok(push_node(arena, Node::Root(index, arg)));
                     }
 
                     if function_node(hash, 0).is_some() {
                         self.advance(); // eat '('
-                        let mut arg = self.pratt_parse(0)?;
+                        let mut arg = self.pratt_parse(arena, 0)?;
                         if is_forward_trig(hash) {
-                            arg = self.parse_angle_unit(arg);
+                            arg = self.parse_angle_unit(arena, arg);
                         }
                         self.expect_right_parenthesis()?;
                         if let Some(node) = function_node(hash, arg) {
-                            return Ok(self.push_node(node));
+                            return Ok(push_node(arena, node));
                         }
                     }
                 }
 
-                Ok(self.push_node(Node::Variable(start, end, hash)))
+                Ok(push_node(arena, Node::Variable(start, end, hash)))
             }
 
             Token::Minus => {
-                let inner = self.pratt_parse(BP_UNARY)?;
-                Ok(self.push_node(Node::Neg(inner)))
+                let inner = self.pratt_parse(arena, BP_UNARY)?;
+                Ok(push_node(arena, Node::Neg(inner)))
             }
 
             Token::LeftParenthesis => {
-                let inner = self.pratt_parse(0)?;
+                let inner = self.pratt_parse(arena, 0)?;
                 self.expect_right_parenthesis()?;
                 Ok(inner)
             }
 
             other => Err(unexpected_prefix_error(&other)),
         }
-    }
-
-    /// Returns `Token` at the current `position` and advances `position` by 1.
-    #[inline]
-    fn consume(&mut self) -> Token {
-        let token = self.peek().clone();
-        self.position += 1;
-        token
-    }
-
-    /// Parses the subscript after `prefix` (e.g. the `2` in `log_2` or `root_2`)
-    /// as its own expression and returns its arena index.
-    ///
-    /// `start`/`end` are the byte range of the full variable. The text after
-    /// `prefix` is re-tokenized and parsed with its token offsets shifted to
-    /// match `self.src`, so error messages point at the right place.
-    ///
-    /// # Errors
-    /// - No text after `prefix` ("Expected {label} after {prefix}").
-    /// - The subscript fails to tokenize or parse.
-    fn parse_subscript(
-        &mut self,
-        start: u32,
-        end: u32,
-        prefix: &str,
-        label: &str,
-    ) -> Result<u32, String> {
-        let sub_start = start + prefix.len() as u32;
-        if sub_start >= end {
-            return Err(format!("Expected {label} after {prefix}"));
-        }
-
-        let sub_src = &self.src[sub_start as usize..end as usize];
-        let mut tokens = Vec::new();
-        Tokenizer::new(sub_src)
-            .tokenize(&mut tokens)
-            .map_err(|e| format!("Invalid {label}: {e}"))?;
-        offset_tokens(&mut tokens, sub_start);
-
-        let mut parser = Parser::new(&tokens, self.src, self.arena).set_angle(self.angle);
-        parser.depth = self.depth;
-        parser.parse()
-    }
-
-    /// Stores a `Node` in the parser's `arena` and returns the index of the newly appended `Node`.
-    ///
-    /// Arena indices are `u32`; parsing an expression that produces more than `u32::MAX` nodes will silently wrap.
-    #[inline]
-    fn push_node(&mut self, node: Node) -> u32 {
-        let index = self.arena.len() as u32;
-        self.arena.push(node);
-        index
-    }
-
-    /// Consumes the current token if it's `Token::RightParenthesis`
-    ///
-    /// # Errors
-    /// Returns `Err` if the current token is not `Token::RightParenthesis`.
-    #[inline]
-    fn expect_right_parenthesis(&mut self) -> Result<(), String> {
-        if !matches!(self.peek(), Token::RightParenthesis) {
-            return Err(expected_right_parenthesis_error(self.peek()));
-        }
-        self.advance();
-        Ok(())
-    }
-
-    /// Returns `Token` at the current `position`.
-    #[inline]
-    fn peek(&self) -> &Token {
-        self.tokens.get(self.position).unwrap_or(&Token::EndOfFile)
-    }
-
-    /// Skips to the next position.
-    #[inline]
-    fn advance(&mut self) {
-        self.position += 1;
     }
 
     /// Parses the infix continuation of an expression whose left operand is
@@ -409,46 +335,102 @@ impl<'src, 'arena> Parser<'src, 'arena> {
     /// - The right operand fails to parse.
     /// - `Token::LeftParenthesis` is not followed by a matching `)`.
     /// - The consumed token isn't a valid infix operator.
-    fn led(&mut self, left: u32) -> Result<u32, String> {
+    fn led(&mut self, arena: &mut Vec<Node>, left: u32) -> Result<u32, String> {
         let token = self.consume();
         match token {
             Token::Equals => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Equation(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Equation(left, right)))
             }
             Token::Plus => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Add(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Add(left, right)))
             }
             Token::Minus => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Sub(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Sub(left, right)))
             }
             Token::Multiply => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Mul(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Mul(left, right)))
             }
             Token::Divide => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Div(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Div(left, right)))
             }
             Token::Exponent => {
-                let right = self.pratt_parse(rbp(&token))?;
-                Ok(self.push_node(Node::Pow(left, right)))
+                let right = self.pratt_parse(arena, rbp(&token))?;
+                Ok(push_node(arena, Node::Pow(left, right)))
             }
             Token::LeftParenthesis => {
-                let group = self.pratt_parse(0)?;
+                let group = self.pratt_parse(arena, 0)?;
                 self.expect_right_parenthesis()?;
                 // `^` and `!` bind to the group first: 2(3)^2 is 2*(3^2)
-                let right = self.parse_infix(group, BP_MUL)?;
-                Ok(self.push_node(Node::Mul(left, right)))
+                let right = self.parse_infix(arena, group, BP_MUL)?;
+                Ok(push_node(arena, Node::Mul(left, right)))
             }
-            Token::Factorial => Ok(self.push_node(Node::Factorial(left))),
+            Token::Factorial => Ok(push_node(arena, Node::Factorial(left))),
             other => Err(unexpected_infix_error(&other)),
         }
     }
+
+    /// Returns `Token` at the current `position` and advances `position` by 1.
+    #[inline]
+    fn consume(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.position += 1;
+        token
+    }
+
+    /// Returns `Token` at the current `position`.
+    #[inline]
+    fn peek(&self) -> &Token {
+        self.tokens.get(self.position).unwrap_or(&Token::EndOfFile)
+    }
+
+    /// Skips to the next position.
+    #[inline]
+    fn advance(&mut self) {
+        self.position += 1;
+    }
+
+    /// Parses the subscript after `prefix` (e.g. the `2` in `log_2` or `root_2`)
+    /// as its own expression and returns its arena index.
+    ///
+    /// `start`/`end` are the byte range of the full variable. The text after
+    /// `prefix` is re-tokenized and parsed with its token offsets shifted to
+    /// match `self.src`, so error messages point at the right place.
+    ///
+    /// # Errors
+    /// - No text after `prefix` ("Expected {label} after {prefix}").
+    /// - The subscript fails to tokenize or parse.
+    fn parse_subscript(
+        &mut self,
+        arena: &mut Vec<Node>,
+        start: u32,
+        end: u32,
+        prefix: &str,
+        label: &str,
+    ) -> Result<u32, String> {
+        let sub_start = start + prefix.len() as u32;
+        if sub_start >= end {
+            return Err(format!("Expected {label} after {prefix}"));
+        }
+
+        let sub_src = &self.src[sub_start as usize..end as usize];
+        let mut tokens = Vec::new();
+        Tokenizer::new(sub_src)
+            .tokenize(&mut tokens)
+            .map_err(|e| format!("Invalid {label}: {e}"))?;
+        offset_tokens(&mut tokens, sub_start);
+
+        let mut parser = Parser::new(&tokens, self.src).set_angle(self.angle);
+        parser.depth = self.depth;
+        parser.parse(arena)
+    }
+
     /// Called after a forward-trig argument is parsed. Consumes a trailing `Deg`/`Rad` if present, otherwise falls back to the parser's default mode.
-    fn parse_angle_unit(&mut self, arg: u32) -> u32 {
+    fn parse_angle_unit(&mut self, arena: &mut Vec<Node>, arg: u32) -> u32 {
         let unit = match self.peek() {
             Token::Variable { hash, .. } if *hash == KW_DEG => Some(AngleMode::Degrees),
             Token::Variable { hash, .. } if *hash == KW_RAD => Some(AngleMode::Radians),
@@ -461,11 +443,37 @@ impl<'src, 'arena> Parser<'src, 'arena> {
             }
             None => self.angle,
         };
-        self.push_node(match mode {
-            AngleMode::Degrees => Node::Deg(arg),
-            AngleMode::Radians => Node::Rad(arg),
-        })
+        push_node(
+            arena,
+            match mode {
+                AngleMode::Degrees => Node::Deg(arg),
+                AngleMode::Radians => Node::Rad(arg),
+            },
+        )
     }
+
+    /// Consumes the current token if it's `Token::RightParenthesis`
+    ///
+    /// # Errors
+    /// Returns `Err` if the current token is not `Token::RightParenthesis`.
+    #[inline]
+    fn expect_right_parenthesis(&mut self) -> Result<(), String> {
+        if !matches!(self.peek(), Token::RightParenthesis) {
+            return Err(expected_right_parenthesis_error(self.peek()));
+        }
+        self.advance();
+        Ok(())
+    }
+}
+
+/// Appends a `Node` to `arena` and returns its index.
+///
+/// Arena indices are `u32`; parsing an expression that produces more than `u32::MAX` nodes will silently wrap.
+#[inline]
+fn push_node(arena: &mut Vec<Node>, node: Node) -> u32 {
+    let index = arena.len() as u32;
+    arena.push(node);
+    index
 }
 
 /// Shifts every `Token::Number` and `Token::Variable`'s `start`/`end`
@@ -544,21 +552,12 @@ fn is_forward_trig(hash: u64) -> bool {
     matches!(hash, KW_SIN | KW_COS | KW_TAN | KW_SEC | KW_CSC | KW_COT)
 }
 
-/// True if the literal's mantissa contains a nonzero digit, so a parsed value of
-/// exactly 0 means the number underflowed (as in `1E-999`) and wasn't written as zero.
-fn has_nonzero_mantissa(raw: &str) -> bool {
-    raw.bytes()
-        .take_while(|&b| b != b'E')
-        .any(|b| (b'1'..=b'9').contains(&b))
-}
-
 // Error Handles-----------------------------------------------------------
 #[cold]
 #[inline(never)]
 fn number_out_of_range(raw: &str) -> String {
     format!(
-        "Number out of range: '{raw}'. Non-zero values must range from ±{:.16E} to ±{:E}",
-        f64::from_bits(1),
+        "Number out of range: '{raw}'. Value must be within ±{:.16E}",
         f64::MAX
     )
 }
@@ -616,7 +615,7 @@ mod tests {
         let mut tokens = Vec::new();
         let mut arena = Vec::new();
         Tokenizer::new(src).tokenize(&mut tokens)?;
-        let root = Parser::new(&tokens, src, &mut arena).parse()?;
+        let root = Parser::new(&tokens, src).parse(&mut arena)?;
         Ok((arena, root))
     }
 
@@ -631,24 +630,17 @@ mod tests {
     fn test_fn_consume() {
         let src = "2x+3";
         let mut tokens = Vec::new();
-        let mut arena = Vec::new();
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let mut parser = Parser::new(&tokens, src, &mut arena);
+        let mut parser = Parser::new(&tokens, src);
         assert_eq!(parser.consume(), Token::Number { start: 0, end: 1 });
         assert_eq!(parser.position, 1);
     }
 
     #[test]
     fn test_fn_push() {
-        let src = "";
-        let mut tokens = Vec::new();
         let mut arena = Vec::new();
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let mut parser = Parser::new(&tokens, src, &mut arena);
-
-        let index = parser.push_node(Node::Number(42.0));
-        assert_eq!(index, 0);
-        assert_eq!(parser.arena.len(), 1);
+        assert_eq!(push_node(&mut arena, Node::Number(42.0)), 0);
+        assert_eq!(arena.len(), 1);
     }
 
     #[test]
@@ -658,7 +650,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "x^2+2*x=2*x-3";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
         assert_matches!(arena[root as usize], Node::Equation(_, _));
     }
 
@@ -668,7 +660,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_2(8)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
 
         let Node::LogBase(base, arg) = arena[root as usize] else {
             panic!("Expected LogBase");
@@ -683,7 +675,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_b(k)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
 
         let Node::LogBase(base, arg) = arena[root as usize] else {
             panic!("Expected LogBase");
@@ -704,7 +696,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_x(k)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
 
         assert!(matches!(arena[root as usize], Node::LogBase(_, _)));
     }
@@ -715,7 +707,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log(100)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
 
         assert!(matches!(arena[root as usize], Node::Log(_)));
     }
@@ -726,7 +718,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_(8)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src, &mut arena).parse().unwrap_err();
+        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
 
         assert!(err.contains("Expected base after log_"));
     }
@@ -737,7 +729,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_(2+1)(27)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src, &mut arena).parse().unwrap_err();
+        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
 
         assert!(err.contains("Expected base after log_"));
     }
@@ -748,7 +740,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_2()";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src, &mut arena).parse().unwrap_err();
+        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
 
         assert!(err.contains("Unexpected token in expression"));
     }
@@ -759,7 +751,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_2";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena).parse().unwrap();
+        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
 
         assert!(matches!(arena[root as usize], Node::Variable(_, _, _)));
     }
@@ -770,7 +762,7 @@ mod tests {
         let mut arena = Vec::new();
         let src = "log_2 8";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src, &mut arena).parse().unwrap_err();
+        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
 
         assert!(err.contains("Unexpected trailing token"));
     }
@@ -780,11 +772,11 @@ mod tests {
         let mut tokens = Vec::new();
         let mut arena = Vec::new();
         Tokenizer::new("1+2*3").tokenize(&mut tokens).unwrap();
-        Parser::new(&tokens, "1+2*3", &mut arena).parse().unwrap();
+        Parser::new(&tokens, "1+2*3").parse(&mut arena).unwrap();
         let cap = arena.capacity();
         arena.clear();
         Tokenizer::new("1+").tokenize(&mut tokens).unwrap();
-        let _ = Parser::new(&tokens, "1+", &mut arena).parse();
+        let _ = Parser::new(&tokens, "1+").parse(&mut arena);
         assert_eq!(arena.capacity(), cap);
     }
 
@@ -827,9 +819,9 @@ mod tests {
         let mut arena = Vec::new();
         let src = "sin(30)";
         Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src, &mut arena)
+        let root = Parser::new(&tokens, src)
             .set_angle(AngleMode::Radians)
-            .parse()
+            .parse(&mut arena)
             .unwrap();
         let Node::Sin(a) = arena[root as usize] else {
             panic!()
