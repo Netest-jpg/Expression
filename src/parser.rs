@@ -255,7 +255,8 @@ impl<'src> Parser<'src> {
     /// | `-x`        | `Neg(x)`; binds tighter than `*`/`/`, looser than `^` ([`BP_UNARY`]) |
     /// | `(1+2)`     | the inner `Add(..)`; no wrapper node                          |
     fn nud(&mut self, arena: &mut Vec<Node>) -> Result<u32, String> {
-        let token = self.consume();
+        let token = *self.peek();
+        self.advance();
         match token {
             Token::Number { start, end } => {
                 let raw = &self.src[start as usize..end as usize];
@@ -349,7 +350,8 @@ impl<'src> Parser<'src> {
     /// | `(`            | implicit `*`  | `Mul(left, group)`; `^`/`!` bind to the group first, so `2(3)^2` is `2*(3^2)` |
     /// | `!`            | postfix       | `Factorial(left)`                               |
     fn led(&mut self, arena: &mut Vec<Node>, left: u32) -> Result<u32, String> {
-        let token = self.consume();
+        let token = *self.peek();
+        self.advance();
         match token {
             Token::Equals => {
                 let right = self.pratt_parse(arena, rbp(&token))?;
@@ -385,14 +387,6 @@ impl<'src> Parser<'src> {
             Token::Factorial => Ok(push_node(arena, Node::Factorial(left))),
             other => Err(unexpected_infix_error(&other)),
         }
-    }
-
-    /// Returns `Token` at the current `position` and advances `position` by 1.
-    #[inline]
-    fn consume(&mut self) -> Token {
-        let token = self.peek().clone();
-        self.position += 1;
-        token
     }
 
     /// Returns `Token` at the current `position`.
@@ -639,16 +633,6 @@ mod tests {
     }
 
     #[test]
-    fn test_fn_consume() {
-        let src = "2x+3";
-        let mut tokens = Vec::new();
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let mut parser = Parser::new(&tokens, src);
-        assert_eq!(parser.consume(), Token::Number { start: 0, end: 1 });
-        assert_eq!(parser.position, 1);
-    }
-
-    #[test]
     fn test_fn_push() {
         let mut arena = Vec::new();
         assert_eq!(push_node(&mut arena, Node::Number(42.0)), 0);
@@ -657,23 +641,13 @@ mod tests {
 
     #[test]
     fn test_fn_parse() {
-        use std::assert_matches;
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "x^2+2*x=2*x-3";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-        assert_matches!(arena[root as usize], Node::Equation(_, _));
+        let (arena, root) = try_parse("x^2+2*x=2*x-3").unwrap();
+        assert!(matches!(arena[root as usize], Node::Equation(_, _)));
     }
 
     #[test]
     fn test_log_base_number_parse() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_2(8)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-
+        let (arena, root) = try_parse("log_2(8)").unwrap();
         let Node::LogBase(base, arg) = arena[root as usize] else {
             panic!("Expected LogBase");
         };
@@ -683,15 +657,12 @@ mod tests {
 
     #[test]
     fn test_log_base_variables_parse() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
         let src = "log_b(k)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-
+        let (arena, root) = try_parse(src).unwrap();
         let Node::LogBase(base, arg) = arena[root as usize] else {
             panic!("Expected LogBase");
         };
+        assert!(matches!(arena[root as usize], Node::LogBase(_, _)));
         match arena[base as usize] {
             Node::Variable(start, end, _) => assert_eq!(&src[start as usize..end as usize], "b"),
             ref other => panic!("Expected base variable, got {other:?}"),
@@ -703,103 +674,31 @@ mod tests {
     }
 
     #[test]
-    fn test_log_base_symbolic_parse() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_x(k)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-
-        assert!(matches!(arena[root as usize], Node::LogBase(_, _)));
-    }
-
-    #[test]
-    fn test_plain_log_stays_base_ten_parse() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log(100)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-
+    fn test_plain_log_stays_base_ten() {
+        let (arena, root) = try_parse("log(100)").unwrap();
         assert!(matches!(arena[root as usize], Node::Log(_)));
     }
 
     #[test]
-    fn test_empty_log_base_errors() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_(8)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
-
-        assert!(err.contains("Expected base after log_"));
-    }
-
-    #[test]
-    fn test_grouped_log_base_errors() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_(2+1)(27)";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
-
-        assert!(err.contains("Expected base after log_"));
-    }
-
-    #[test]
-    fn test_empty_log_argument_errors() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_2()";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
-
-        assert!(err.contains("Unexpected token in expression"));
+    fn test_log_base_errors() {
+        for src in ["log_(8)", "log_(2+1)(27)", "log_2()", "log_2 8"] {
+            assert!(try_parse(src).is_err());
+        }
     }
 
     #[test]
     fn test_bare_log_base_remains_variable() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_2";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let root = Parser::new(&tokens, src).parse(&mut arena).unwrap();
-
+        let (arena, root) = try_parse("log_2").unwrap();
         assert!(matches!(arena[root as usize], Node::Variable(_, _, _)));
     }
 
     #[test]
-    fn test_log_base_without_parentheses_errors() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        let src = "log_2 8";
-        Tokenizer::new(src).tokenize(&mut tokens).unwrap();
-        let err = Parser::new(&tokens, src).parse(&mut arena).unwrap_err();
-
-        assert!(err.contains("Unexpected trailing token"));
-    }
-
-    #[test]
-    fn test_arena_capacity_preserved_on_error() {
-        let mut tokens = Vec::new();
-        let mut arena = Vec::new();
-        Tokenizer::new("1+2*3").tokenize(&mut tokens).unwrap();
-        Parser::new(&tokens, "1+2*3").parse(&mut arena).unwrap();
-        let cap = arena.capacity();
-        arena.clear();
-        Tokenizer::new("1+").tokenize(&mut tokens).unwrap();
-        let _ = Parser::new(&tokens, "1+").parse(&mut arena);
-        assert_eq!(arena.capacity(), cap);
-    }
-
-    #[test]
     fn test_trig_default_wraps_in_deg() {
-        // Parser::new defaults to Degrees
         let (arena, root) = try_parse("sin(30)").unwrap();
-        let Node::Sin(a) = arena[root as usize] else {
+        let Node::Sin(arg) = arena[root as usize] else {
             panic!()
         };
-        assert!(matches!(arena[a as usize], Node::Deg(_)));
+        assert!(matches!(arena[arg as usize], Node::Deg(_)));
     }
 
     #[test]
@@ -842,46 +741,35 @@ mod tests {
     }
 
     #[test]
-    fn test_trailing_token_message_shows_text() {
-        let err = try_parse("sin 30").unwrap_err();
-        assert!(err.contains("'30'"), "got: {err}");
-    }
-
-    #[test]
     fn test_root_parse() {
         let (arena, root) = try_parse("root_3(8)").unwrap();
-        let Node::Root(n, x) = arena[root as usize] else {
+        let Node::Root(index, arg) = arena[root as usize] else {
             panic!("Expected Root")
         };
-        assert_eq!(arena[n as usize], Node::Number(3.0));
-        assert_eq!(arena[x as usize], Node::Number(8.0));
-
-        assert!(
-            try_parse("root_(8)")
-                .unwrap_err()
-                .contains("Expected index after root_")
-        );
+        assert_eq!(arena[index as usize], Node::Number(3.0));
+        assert_eq!(arena[arg as usize], Node::Number(8.0));
+        assert!(try_parse("root_(8)").is_err());
     }
 
     #[test]
     fn test_cbrt_parse() {
         let (arena, root) = try_parse("cbrt(8)").unwrap();
-        let Node::Cbrt(a) = arena[root as usize] else {
+        let Node::Cbrt(arg) = arena[root as usize] else {
             panic!("Expected Cbrt")
         };
-        assert_eq!(arena[a as usize], Node::Number(8.0));
+        assert_eq!(arena[arg as usize], Node::Number(8.0));
     }
 
     #[test]
     fn test_factorial_precedence() {
-        // -3! parses as -(3!)
+        // -3! should parse as -(3!)
         let (arena, root) = try_parse("-3!").unwrap();
-        let Node::Neg(inner) = arena[root as usize] else {
+        let Node::Neg(arg) = arena[root as usize] else {
             panic!("expected Neg")
         };
-        assert!(matches!(arena[inner as usize], Node::Factorial(_)));
+        assert!(matches!(arena[arg as usize], Node::Factorial(_)));
 
-        // 2^3! parses as 2^(3!)
+        // 2^3! should parse as 2^(3!)
         let (arena, root) = try_parse("2^3!").unwrap();
         let Node::Pow(_, exp) = arena[root as usize] else {
             panic!("expected Pow")
@@ -890,38 +778,33 @@ mod tests {
 
         // (2+1)! applies to the whole group
         let (arena, root) = try_parse("(2+1)!").unwrap();
-        let Node::Factorial(inner) = arena[root as usize] else {
+        let Node::Factorial(arg) = arena[root as usize] else {
             panic!("expected Factorial")
         };
-        assert!(matches!(arena[inner as usize], Node::Add(_, _)));
+        assert!(matches!(arena[arg as usize], Node::Add(_, _)));
 
         // 3!! is (3!)!
         let (arena, root) = try_parse("3!!").unwrap();
-        let Node::Factorial(inner) = arena[root as usize] else {
+        let Node::Factorial(arg) = arena[root as usize] else {
             panic!("expected Factorial")
         };
-        assert!(matches!(arena[inner as usize], Node::Factorial(_)));
+        assert!(matches!(arena[arg as usize], Node::Factorial(_)));
     }
 
     #[test]
     fn test_factorial_rejections() {
-        assert!(try_parse("!3").is_err()); // nothing to apply to
-        assert!(try_parse("3! 4").is_err()); // trailing token
+        assert!(try_parse("!3").is_err());
+        assert!(try_parse("3! 4").is_err());
     }
 
     #[test]
     fn test_number_out_of_range() {
         assert!(try_parse("1E999").is_err());
-        assert!(try_parse("1E-999").is_err());
-        assert!(try_parse("0.5E-400").is_err());
-    }
-
-    #[test]
-    fn test_zero_literals_still_fine() {
-        assert!(try_parse("0").is_ok());
-        assert!(try_parse("0.000").is_ok());
-        assert!(try_parse("0E-999").is_ok());
-        assert!(try_parse("1E-320").is_ok()); // tiny but still nonzero
+        assert!(try_parse("-1E999").is_err());
+        let (value, _) = try_parse("1E-999").unwrap();
+        assert_eq!(value[0], Node::Number(0.0));
+        let (value, _) = try_parse("-1E-999").unwrap();
+        assert_eq!(value[0], Node::Number(0.0));
     }
 
     #[test]

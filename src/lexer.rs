@@ -3,7 +3,7 @@ use crate::hash::{EMPTY, keyword_hash, update};
 pub const KW_DEG: u64 = keyword_hash(b"Deg");
 pub const KW_RAD: u64 = keyword_hash(b"Rad");
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Token {
     Number { start: u32, end: u32 },
     Variable { start: u32, end: u32, hash: u64 },
